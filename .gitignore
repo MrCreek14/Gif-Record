@@ -1,0 +1,21 @@
+# 依赖
+tauri-app/node_modules/
+
+# 构建产物
+tauri-app/src-tauri/target/
+tauri-app/dist/
+dist/
+
+# 不上传
+docs/
+artifacts/
+.delegate/
+.diagnostics/
+
+# 系统与编辑器
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+.vscode/
+.idea/

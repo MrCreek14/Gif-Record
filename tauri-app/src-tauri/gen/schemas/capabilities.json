@@ -1,0 +1,1 @@
+{"desktop":{"identifier":"desktop","description":"Local recorder windows","local":true,"windows":["main","selector","controls","frame"],"permissions":["core:default","core:window:allow-hide","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","core:window:allow-start-dragging","core:window:allow-start-resize-dragging"]}}

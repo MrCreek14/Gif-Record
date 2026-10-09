@@ -1,0 +1,398 @@
+pub mod model;
+mod capture_targets;
+mod clipboard;
+mod platform;
+mod history;
+mod selection;
+pub mod capture;
+pub mod palette;
+pub mod recorder;
+pub mod benchmark;
+
+use std::{path::{Path,PathBuf}, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, time::Duration};
+use tauri::{Emitter,Manager,State,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,PhysicalSize};
+use model::{AppSnapshot,Region,SelectionContext,CaptureTarget,RecordingOptions,CaptureSources};
+use capture_targets::TargetState;
+use recorder::Recorder;
+use history::HistoryStore;
+
+struct Settings { control_warning:Option<String>, target:CaptureTarget, options:RecordingOptions, options_store:PathBuf, region:Option<Region>, last_region:Option<Region>, region_store:PathBuf, output:PathBuf, fps:u32, history:HistoryStore, warning:Option<String>, selecting:bool, pending:bool, moving:bool, countdown:Option<u32>, cancelled:bool }
+struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, check_dir:Option<PathBuf> }
+type Shared = Arc<DesktopState>;
+impl DesktopState {
+    fn reserve_start(&self)->Result<(),String>{
+        let _lifecycle=self.lifecycle.try_lock().map_err(|_|"录制正在切换，请稍候")?;
+        self.reserve_start_locked()
+    }
+    fn reserve_start_locked(&self)->Result<(),String>{
+        if self.engine.is_busy(){return Err("已有录制正在进行".into());}
+        if self.starting.swap(true,Ordering::SeqCst){return Err("录制正在启动".into());}Ok(())
+    }
+    fn snapshot(&self)->AppSnapshot {
+        let recording=self.engine.snapshot(); let settings=self.settings.lock().unwrap();
+        let region=if self.engine.is_busy(){recording.region.or(settings.region)}else{settings.region};
+        AppSnapshot{capture_target:settings.target.clone(),recording_options:settings.options,output_size:if self.engine.is_busy(){recording.output_size}else{region.map(capture::output_size)},recording_warning:if self.engine.is_busy(){recording.warning}else{None},status:recording.status,region,last_region:settings.last_region,output_dir:settings.output.to_string_lossy().into(),fps:settings.fps,elapsed_ms:recording.elapsed_ms,frames:recording.frames,dropped_frames:recording.dropped_frames,error:recording.error,history:settings.history.entries.clone(),shortcut_warning:settings.warning.clone(),pending_start:settings.pending,countdown:settings.countdown}
+    }
+    fn busy(&self)->bool{self.starting.load(Ordering::SeqCst)||self.engine.is_busy()}
+    fn commit_saved(&self){let mut settings=self.settings.lock().unwrap();if let Some(result)=self.engine.take_result(){if let Err(error)=settings.history.add(&result.path,result.duration_ms){settings.warning=Some(format!("最近记录保存失败 {error}"));}}}
+}
+struct StartingGuard(Shared);
+impl Drop for StartingGuard{fn drop(&mut self){self.0.starting.store(false,Ordering::SeqCst);}}
+fn load_last_region(path:&Path)->Option<Region>{let text=std::fs::read_to_string(path).ok()?;let region:Region=serde_json::from_str(&text).ok()?;platform::valid_region(region).then_some(region)}
+fn save_last_region(path:&Path,region:Region){if let Some(parent)=path.parent(){let _=std::fs::create_dir_all(parent);}let temporary=path.with_extension("json.tmp");if std::fs::write(&temporary,serde_json::to_vec(&region).unwrap_or_default()).is_ok(){let _=std::fs::rename(&temporary,path);}}
+fn clear_last_region(path:&Path){let _=std::fs::remove_file(path);}
+fn save_options(settings:&Settings){if let Some(parent)=settings.options_store.parent(){let _=std::fs::create_dir_all(parent);}if let Ok(bytes)=serde_json::to_vec(&settings.options){let _=std::fs::write(&settings.options_store,bytes);}}
+fn apply_options(settings:&mut Settings,options:Option<RecordingOptions>,fps:Option<u32>)->Result<(),String>{let mut next=options.unwrap_or(settings.options);if options.is_none(){if let Some(fps)=fps{next.fps=fps;}}next.validate()?;settings.options=next;settings.fps=next.fps;save_options(settings);Ok(())}
+fn ready_region(settings:&Settings)->Result<Region,String>{match capture_targets::resolve_target(&settings.target,settings.region)?{TargetState::Ready(region)=>Ok(region),TargetState::Minimized=>Err("请先恢复目标窗口".into()),TargetState::Closed=>Err("目标窗口已关闭，请重新选择".into())}}
+fn publish(app:&tauri::AppHandle){let s=app.state::<Shared>();let _=app.emit("app-state",s.snapshot());}
+fn restore(app:&tauri::AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
+fn reset_overlay(app:&tauri::AppHandle){let state=app.state::<Shared>();{let mut settings=state.settings.lock().unwrap();settings.selecting=false;settings.moving=false;}if let Some(w)=app.get_webview_window("selector"){let _=w.hide();}}
+fn end_selection(app:&tauri::AppHandle){reset_overlay(app);restore(app);}
+fn show_selector(app:&tauri::AppHandle,auto_start:bool,moving:bool,fps:Option<u32>)->Result<(),String>{
+    let state=app.state::<Shared>();if !moving&&state.busy(){return Err("录制中无法调整选区".into());}
+    {let mut settings=state.settings.lock().unwrap();if settings.selecting{return Ok(());}settings.selecting=true;settings.pending=auto_start;settings.moving=moving;if auto_start{if let Some(fps)=fps{settings.fps=fps;}}}
+    let result=(||{
+        let b=platform::bounds();
+        let w=match app.get_webview_window("selector"){
+            Some(w)=>{w.set_position(PhysicalPosition::new(b.x,b.y)).map_err(|e|e.to_string())?;w.set_size(PhysicalSize::new(b.width,b.height)).map_err(|e|e.to_string())?;let _=w.eval("window.location.reload()");w}
+            None=>{let w=WebviewWindowBuilder::new(app,"selector",WebviewUrl::App("index.html?window=selector".into()))
+                .title("调整录制区域").transparent(true).decorations(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).shadow(false).build().map_err(|e|e.to_string())?;
+                w.set_position(PhysicalPosition::new(b.x,b.y)).map_err(|e|e.to_string())?;w.set_size(PhysicalSize::new(b.width,b.height)).map_err(|e|e.to_string())?;w}
+        };
+        if !moving{if let Some(main)=app.get_webview_window("main"){let _=main.hide();}}
+        if moving{if let Some(frame)=app.get_webview_window("frame"){let _=frame.hide();}}
+        w.show().map_err(|e|e.to_string())?;w.set_focus().map_err(|e|e.to_string())?;Ok(())
+    })();
+    if result.is_err(){
+        state.settings.lock().unwrap().pending=false;
+        reset_overlay(app);
+        if moving{let region=state.settings.lock().unwrap().region;if let Some(region)=region{let _=show_frame(app,region);}}else{restore(app);}
+    }
+    result
+}
+const CHIP_W:f64=420.0;
+const CHIP_H:f64=64.0;
+const FRAME_MARGIN:i32=3;
+fn hide_recording_windows(app:&tauri::AppHandle){if let Some(w)=app.get_webview_window("controls"){let _=w.hide();}if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}}
+fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
+    let w=match app.get_webview_window("controls"){
+        Some(w)=>w,
+        None=>{let w=WebviewWindowBuilder::new(app,"controls",WebviewUrl::App("index.html?window=controls".into()))
+            .title("录制控制").inner_size(CHIP_W,CHIP_H).decorations(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
+            platform::exclude(&w);w}
+    };
+    let scale=w.scale_factor().unwrap_or(1.0);
+    let has_warning=app.state::<Shared>().engine.is_busy()&&app.state::<Shared>().engine.snapshot().warning.is_some();
+    let size=((CHIP_W*scale).ceil() as i32,((if has_warning{96.0}else{CHIP_H})*scale).ceil() as i32);
+    let _=w.hide();
+    if let Some(monitor)=selection::monitor_for_region(region,&platform::monitors()){
+        if let Some((x,y))=selection::place(region,size,monitor){
+            let _=w.set_size(PhysicalSize::new(size.0.max(1) as u32,size.1.max(1) as u32));
+            let _=w.set_position(PhysicalPosition::new(x,y));
+            if platform::outside(&w,region){w.show().map_err(|e|e.to_string())?;if platform::outside(&w,region){return Ok(());}let _=w.hide();}
+        }
+        if app.state::<Shared>().settings.lock().unwrap().countdown.is_some(){
+            let (x,y)=selection::countdown_place(region,size,monitor);
+            w.set_position(PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
+            w.set_size(PhysicalSize::new(size.0 as u32,size.1 as u32)).map_err(|e|e.to_string())?;w.show().map_err(|e|e.to_string())?;
+        }
+    }
+    Ok(())
+}
+fn show_frame(app:&tauri::AppHandle,region:Region)->Result<(),String>{
+    let rect=selection::frame_rect(region,FRAME_MARGIN);
+    let w=match app.get_webview_window("frame"){
+        Some(w)=>w,
+        None=>{let w=WebviewWindowBuilder::new(app,"frame",WebviewUrl::App("index.html?window=frame".into()))
+            .title("录制范围").transparent(true).decorations(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).shadow(false).focusable(false).build().map_err(|e|e.to_string())?;
+            let _=w.set_ignore_cursor_events(true);platform::exclude(&w);w}
+    };
+    w.set_position(PhysicalPosition::new(rect.x,rect.y)).map_err(|e|e.to_string())?;
+    w.set_size(PhysicalSize::new(rect.width,rect.height)).map_err(|e|e.to_string())?;
+    w.show().map_err(|e|e.to_string())?;
+    Ok(())
+}
+fn begin(app:&tauri::AppHandle,fps:u32,output:String)->Result<(),String>{
+    let state=app.state::<Shared>().inner().clone();
+    state.reserve_start()?;
+    let _guard=StartingGuard(state);
+    begin_reserved(app,fps,output,false)
+}
+fn begin_reserved(app:&tauri::AppHandle,fps:u32,output:String,windows_ready:bool)->Result<(),String>{
+    let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换，请稍候")?;if state.engine.is_busy(){return Err("已有录制正在进行".into());}
+    if state.exiting.load(Ordering::SeqCst){return Err("应用正在退出".into());}
+    let (region,target,options)={let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先确认选区".into());}let r=ready_region(&settings)?;settings.region=Some(r);settings.options.fps=fps;settings.fps=fps;settings.output=PathBuf::from(&output);settings.pending=false;(r,settings.target.clone(),settings.options)};
+    state.commit_saved();
+    if !windows_ready {
+        if let Err(error)=show_controls(app,region){hide_recording_windows(app);restore(app);return Err(format!("控制窗口初始化失败 {error}"));}
+        if let Err(error)=show_frame(app,region){if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}state.settings.lock().unwrap().warning=Some(format!("录制范围提示初始化失败 {error}"));}
+    }
+    if state.exiting.load(Ordering::SeqCst){hide_recording_windows(app);restore(app);return Err("应用正在退出".into());}
+    if let Some(w)=app.get_webview_window("main"){let _=w.hide();}
+    if let Some(w)=app.get_webview_window("controls"){if !platform::outside(&w,region){let _=w.hide();}}
+    if matches!(target,CaptureTarget::Display{..}){if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}}
+    unsafe{windows_sys::Win32::Graphics::Dwm::DwmFlush();}
+    if let Err(error)=state.engine.start_with_options(region,target,options,&PathBuf::from(output)){hide_recording_windows(app);restore(app);return Err(error);}state.session_active.store(true,Ordering::SeqCst);publish(app);Ok(())
+}
+const COUNTDOWN_SECS:u32=3;
+/// 先隐藏主窗口并在选区底部倒计时，结束后开始采集
+fn start_countdown(app:&tauri::AppHandle,fps:u32,output:String,options:Option<RecordingOptions>)->Result<(),String>{
+    let state=app.state::<Shared>().inner().clone();
+    state.reserve_start()?;
+    start_countdown_reserved(app,fps,output,options)
+}
+fn start_countdown_reserved(app:&tauri::AppHandle,fps:u32,output:String,options:Option<RecordingOptions>)->Result<(),String>{
+    let state=app.state::<Shared>().inner().clone();
+    let prepared=(||{
+        if state.exiting.load(Ordering::SeqCst){return Err("应用正在退出".into());}
+        if state.engine.is_busy(){return Err("已有录制正在进行".into());}
+        let region={let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先确认选区".into());}let r=ready_region(&settings)?;apply_options(&mut settings,options,Some(fps))?;settings.region=Some(r);settings.output=PathBuf::from(&output);settings.pending=false;settings.countdown=Some(COUNTDOWN_SECS);settings.cancelled=false;r};
+        state.commit_saved();
+        if let Err(error)=show_controls(app,region){return Err(format!("控制窗口初始化失败 {error}"));}
+        if let Err(error)=show_frame(app,region){if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}state.settings.lock().unwrap().warning=Some(format!("录制范围提示初始化失败 {error}"));}
+        if let Some(w)=app.get_webview_window("main"){let _=w.hide();}
+        publish(app);Ok(region)
+    })();
+    match prepared {
+        Ok(_)=>{let ui=app.clone();let worker=state.clone();std::thread::spawn(move||countdown_loop(ui,worker,output));Ok(())}
+        Err(error)=>{state.starting.store(false,Ordering::SeqCst);{let mut settings=state.settings.lock().unwrap();settings.countdown=None;settings.cancelled=false;settings.warning=Some(error.clone());}hide_recording_windows(app);restore(app);publish(app);Err(error)}
+    }
+}
+fn countdown_loop(app:tauri::AppHandle,state:Shared,output:String){
+    let _guard=StartingGuard(state.clone());
+    let fps=state.settings.lock().unwrap().fps;
+    let mut remaining=COUNTDOWN_SECS;
+    while remaining>0 {
+        std::thread::sleep(Duration::from_millis(1000));
+        let stopped={let settings=state.settings.lock().unwrap();settings.cancelled||state.exiting.load(Ordering::SeqCst)};
+        if stopped{break;}
+        remaining=remaining.saturating_sub(1);
+        state.settings.lock().unwrap().countdown=Some(remaining);
+        publish(&app);
+    }
+    let cancelled={let mut settings=state.settings.lock().unwrap();let cancelled=settings.cancelled||remaining>0||state.exiting.load(Ordering::SeqCst);settings.cancelled=false;settings.countdown=None;cancelled};
+    if cancelled {
+        hide_recording_windows(&app);restore(&app);publish(&app);return;
+    }
+    if let Err(error)=begin_reserved(&app,fps,output,true){hide_recording_windows(&app);restore(&app);state.settings.lock().unwrap().warning=Some(error);publish(&app);}
+}
+fn pause_toggle(app:&tauri::AppHandle){let s=app.state::<Shared>();if s.engine.snapshot().status=="paused"{let _=s.engine.resume();}else{let _=s.engine.pause();}publish(app);}
+fn request_exit(app:&tauri::AppHandle){
+    let state=app.state::<Shared>().inner().clone();if state.exiting.swap(true,Ordering::SeqCst){return;}
+    let handle=app.clone();
+    std::thread::spawn(move||{while state.starting.load(Ordering::SeqCst){std::thread::sleep(Duration::from_millis(20));}let _=state.engine.stop();while state.busy(){std::thread::sleep(Duration::from_millis(20));}state.commit_saved();handle.exit(0);});
+}
+
+#[tauri::command] fn get_app_state(state:State<Shared>)->AppSnapshot{state.settings.lock().unwrap().history.prune();state.snapshot()}
+#[tauri::command] fn get_capture_sources(app:tauri::AppHandle)->Result<CaptureSources,String>{capture_targets::list_sources(&app)}
+#[tauri::command] fn set_capture_target(target:CaptureTarget,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();let _guard=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;
+    if state.busy(){return Err("录制中无法调整来源".into());}
+    {let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}
+    let region=if target==CaptureTarget::Region{None}else{match capture_targets::resolve_target(&target,None)?{TargetState::Ready(region)=>Some(region),_=>return Err("目标窗口不可用".into())}};
+    settings.target=target;settings.region=region;}publish(&app);Ok(())
+}
+#[tauri::command] fn set_recording_options(options:RecordingOptions,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();let _guard=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;
+    if state.busy(){return Err("录制中无法调整参数".into());}
+    {let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}apply_options(&mut settings,Some(options),None)?;}publish(&app);Ok(())
+}
+#[tauri::command] async fn select_region(auto_start:Option<bool>,fps:Option<u32>,options:Option<RecordingOptions>,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy(){return Err("录制中无法调整参数".into());}
+    {let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}apply_options(&mut settings,options,fps)?;settings.target=CaptureTarget::Region;}
+    show_selector(&app,auto_start.unwrap_or(false),false,None)
+}
+#[tauri::command] fn get_selection_context(window:WebviewWindow,state:State<Shared>)->SelectionContext{let settings=state.settings.lock().unwrap();SelectionContext{bounds:platform::bounds(),region:settings.region,scale_factor:window.scale_factor().unwrap_or(1.0),monitors:platform::monitors(),moving:settings.moving}}
+#[tauri::command] async fn set_region(region:Region,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();
+    let _lifecycle=state.lifecycle.try_lock().map_err(|_|"选区正在确认，请稍候")?;
+    if state.busy(){return Err("录制中无法调整选区".into());}
+    if !selection::contained(region,platform::bounds()){return Err("选区无效或超出屏幕".into());}
+    let (auto_start,fps,output)={
+        let mut settings=state.settings.lock().unwrap();
+        settings.target=CaptureTarget::Region;settings.region=Some(region);settings.last_region=Some(region);
+        save_last_region(&settings.region_store,region);
+        let auto_start=std::mem::take(&mut settings.pending);
+        (auto_start,settings.fps,settings.output.to_string_lossy().into_owned())
+    };
+    reset_overlay(&app);
+    if auto_start{state.reserve_start_locked()?;drop(_lifecycle);start_countdown_reserved(&app,fps,output,None)}else{restore(&app);publish(&app);Ok(())}
+}
+#[tauri::command] fn cancel_selection(app:tauri::AppHandle){let state=app.state::<Shared>();let moving=state.settings.lock().unwrap().moving;state.settings.lock().unwrap().pending=false;reset_overlay(&app);if moving{if let Some(region)=state.settings.lock().unwrap().region{let _=show_frame(&app,region);}}else{restore(&app);}publish(&app);}
+#[tauri::command] async fn use_last_region(fps:Option<u32>,options:Option<RecordingOptions>,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();let lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy(){return Err("录制中无法开始新的录制".into());}
+    let region={let settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}settings.last_region};
+    let Some(region)=region else {return Err("没有可用的上次区域，请先选择录制区域".into());};
+    if !platform::valid_region(region){let mut settings=state.settings.lock().unwrap();settings.last_region=None;let store=settings.region_store.clone();drop(settings);clear_last_region(&store);publish(&app);return Err("上次区域已不可用，请重新选择".into());}
+    let (fps,output)={let mut settings=state.settings.lock().unwrap();settings.target=CaptureTarget::Region;settings.region=Some(region);settings.pending=false;(fps.unwrap_or(settings.fps),settings.output.to_string_lossy().into_owned())};
+    state.reserve_start_locked()?;drop(lifecycle);
+    start_countdown_reserved(&app,fps,output,options)
+}
+#[tauri::command] async fn open_move_region(app:tauri::AppHandle)->Result<(),String>{if app.state::<Shared>().settings.lock().unwrap().target!=CaptureTarget::Region{return Err("此来源不能移动选区".into());}if app.state::<Shared>().engine.snapshot().status!="paused"{return Err("仅暂停时可以移动录制区域".into());}show_selector(&app,false,true,None)}
+#[tauri::command] fn move_recording_region(region:Region,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();
+    if state.engine.snapshot().status!="paused"{return Err("仅暂停时可以移动录制区域".into());}
+    let current={let settings=state.settings.lock().unwrap();settings.region}.ok_or("没有正在录制的区域")?;
+    if region.width!=current.width||region.height!=current.height{return Err("移动区域不能改变大小".into());}
+    if !selection::contained(region,platform::bounds()){return Err("选区无效或超出屏幕".into());}
+    state.engine.move_region(region.x,region.y)?;
+    {let mut settings=state.settings.lock().unwrap();settings.target=CaptureTarget::Region;settings.region=Some(region);settings.last_region=Some(region);settings.selecting=false;settings.moving=false;save_last_region(&settings.region_store,region);}
+    if let Some(w)=app.get_webview_window("selector"){let _=w.hide();}
+    let _=show_frame(&app,region);
+    let _=show_controls(&app,region);
+    publish(&app);Ok(())
+}
+#[tauri::command] fn get_history_thumbnail(id:String,state:State<Shared>)->Result<Option<String>,String>{state.settings.lock().unwrap().history.thumbnail(&id)}
+#[tauri::command] fn get_recording_preview(id:String,app:tauri::AppHandle)->Result<model::RecordingPreview,String>{
+    let preview=app.state::<Shared>().settings.lock().unwrap().history.preview(&id)?;
+    app.asset_protocol_scope().allow_file(&preview.path).map_err(|e|e.to_string())?;Ok(preview)
+}
+#[tauri::command] fn copy_recording_path(id:String,app:tauri::AppHandle)->Result<(),String>{
+    let path=app.state::<Shared>().settings.lock().unwrap().history.resolve(&id)?;if !path.is_file(){return Err("文件已不存在".into());}
+    let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|e|e.to_string())?;
+    clipboard::copy_text(&path.to_string_lossy(),owner.0 as _)
+}
+#[tauri::command] fn open_output_dir(state:State<Shared>)->Result<(),String>{platform::open_directory(&state.settings.lock().unwrap().output)}
+#[tauri::command] fn rename_recording(id:String,name:String,app:tauri::AppHandle)->Result<(),String>{{let state=app.state::<Shared>();state.settings.lock().unwrap().history.rename(&id,&name)?;}publish(&app);Ok(())}
+#[tauri::command] async fn prepare_recording(fps:u32,output_dir:String,options:Option<RecordingOptions>,app:tauri::AppHandle)->Result<(),String>{start_countdown(&app,fps,output_dir,options)}
+#[tauri::command] fn cancel_countdown(app:tauri::AppHandle){let state=app.state::<Shared>();{let mut settings=state.settings.lock().unwrap();settings.cancelled=true;settings.countdown=None;}publish(&app);}
+#[tauri::command] async fn start_recording(fps:u32,output_dir:String,app:tauri::AppHandle)->Result<(),String>{begin(&app,fps,output_dir)}
+#[tauri::command] fn pause_recording(state:State<Shared>,app:tauri::AppHandle)->Result<(),String>{state.engine.pause()?;publish(&app);Ok(())}
+#[tauri::command] fn resume_recording(state:State<Shared>,app:tauri::AppHandle)->Result<(),String>{state.engine.resume()?;publish(&app);Ok(())}
+#[tauri::command] fn stop_recording(state:State<Shared>,app:tauri::AppHandle)->Result<(),String>{state.engine.stop()?;publish(&app);Ok(())}
+#[tauri::command] async fn choose_output_dir(app:tauri::AppHandle)->Result<Option<String>,String>{
+    use tauri_plugin_dialog::DialogExt;
+    {let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy()||state.settings.lock().unwrap().selecting{return Err("录制中无法更改目录".into());}}
+    let picker=app.clone();let selected=tauri::async_runtime::spawn_blocking(move||picker.dialog().file().blocking_pick_folder()).await.map_err(|e|e.to_string())?;
+    if let Some(selected)=selected {let path=selected.into_path().map_err(|e|e.to_string())?;let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy(){return Err("录制中无法更改目录".into());}{let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}settings.output=path.clone();}publish(&app);return Ok(Some(path.to_string_lossy().into()));}Ok(None)
+}
+#[tauri::command] fn open_recording(id:String,state:State<Shared>)->Result<(),String>{let path=state.settings.lock().unwrap().history.resolve(&id)?;platform::open(&path,false)}
+#[tauri::command] fn reveal_recording(id:String,state:State<Shared>)->Result<(),String>{let path=state.settings.lock().unwrap().history.resolve(&id)?;platform::open(&path,true)}
+#[tauri::command] async fn delete_recording(id:String,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>().inner().clone();let path=state.settings.lock().unwrap().history.resolve(&id)?;
+    tauri::async_runtime::spawn_blocking(move||platform::recycle(&path)).await.map_err(|e|e.to_string())??;
+    state.settings.lock().unwrap().history.remove(&id)?;publish(&app);Ok(())
+}
+
+#[tauri::command] fn ui_check_artifact(path:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;let source=std::fs::canonicalize(path).map_err(|e|e.to_string())?;let root=std::fs::canonicalize(dir).map_err(|e|e.to_string())?;if !source.starts_with(root){return Err("验证文件不在测试目录".into());}std::fs::copy(source,dir.join("ipc-smoke.gif")).map_err(|e|e.to_string())?;Ok(())}
+#[tauri::command] fn ui_check_windows(app:tauri::AppHandle)->Result<serde_json::Value,String>{let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;let invalid=dir.join("blocked-output");std::fs::write(&invalid,b"test").map_err(|e|e.to_string())?;Ok(serde_json::json!({"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":app.get_webview_window("controls").is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))}
+#[tauri::command] fn ui_check_progress(stage:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;std::fs::write(dir.join("progress.txt"),stage).map_err(|e|e.to_string())}
+#[tauri::command] async fn ui_check_shortcut(app:tauri::AppHandle)->Result<(),String>{
+    if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}start_shortcut(&app)
+}
+#[tauri::command] fn ui_check_target(action:String,app:tauri::AppHandle)->Result<serde_json::Value,String>{
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;
+    let target:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(dir.join("target.json")).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let handle=target["handle"].as_u64().ok_or("测试窗口缺少句柄")?;let pid=target["processId"].as_u64().ok_or("测试窗口缺少进程")? as u32;
+    unsafe{
+        let hwnd=handle as usize as windows_sys::Win32::Foundation::HWND;let mut actual=0;GetWindowThreadProcessId(hwnd,&mut actual);
+        let mut title=[0u16;128];let len=GetWindowTextW(hwnd,title.as_mut_ptr(),128);
+        if actual!=pid||String::from_utf16_lossy(&title[..len.max(0) as usize])!="LightGif Smoke Target"{return Err("专用测试窗口已失效".into());}
+        match action.as_str(){
+            "info"=>{},
+            "move"=>{SetWindowPos(hwnd,std::ptr::null_mut(),350,120,200,150,SWP_NOACTIVATE|SWP_NOZORDER);},
+            "resize"=>{SetWindowPos(hwnd,std::ptr::null_mut(),350,120,240,240,SWP_NOACTIVATE|SWP_NOZORDER);},
+            "minimize"=>{ShowWindowAsync(hwnd,SW_MINIMIZE);},
+            "restore"=>{ShowWindowAsync(hwnd,SW_RESTORE);SetWindowPos(hwnd,std::ptr::null_mut(),100,100,200,150,SWP_NOACTIVATE|SWP_NOZORDER);},
+            "fullscreen"=>{let displays=capture_targets::list_sources(&app)?.displays;let monitor=displays.iter().find(|m|m.current).or(displays.first()).ok_or("没有显示器")?.region;SetWindowPos(hwnd,HWND_TOPMOST,monitor.x,monitor.y,monitor.width as i32,monitor.height as i32,SWP_NOACTIVATE);},
+            "close"=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
+            _=>return Err("未知测试动作".into())
+        }
+    }
+    Ok(serde_json::json!({"handle":handle,"processId":pid}))
+}
+#[tauri::command] fn ui_check_named_artifact(id:String,name:String,state:State<Shared>)->Result<(),String>{
+    let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;
+    if !["window.gif","fullscreen.gif","cursor-on.gif","cursor-off.gif","optimized.gif","default.gif"].contains(&name.as_str()){return Err("未知验收文件".into());}
+    let source=std::fs::canonicalize(state.settings.lock().unwrap().history.resolve(&id)?).map_err(|e|e.to_string())?;
+    if !source.starts_with(std::fs::canonicalize(dir).map_err(|e|e.to_string())?){return Err("不在测试目录".into());}
+    std::fs::copy(source,dir.join(name)).map_err(|e|e.to_string())?;Ok(())
+}
+#[tauri::command] fn finish_ui_check(report:serde_json::Value,app:tauri::AppHandle)->Result<(),String>{let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;std::fs::write(dir.join("ipc-check.json"),report.to_string()).map_err(|e|e.to_string())?;request_exit(&app);Ok(())}
+
+pub fn run(){
+    let mut context=tauri::generate_context!();
+    if std::env::args().nth(1).is_some_and(|v|v=="--ui-check"){context.config_mut().app.windows[0].url=WebviewUrl::App("index.html?ui-check=true".into());}
+    let app=tauri::Builder::default().plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
+        .setup(|app|{
+            let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();
+            let legacy=if parent.file_name().is_some_and(|v|v=="dist-tauri"){parent.parent().unwrap().join("dist")}else{PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist")};
+            let args:Vec<String>=std::env::args().collect();
+            let check_dir=if args.get(1).is_some_and(|v|v=="--ui-check"){Some(PathBuf::from(args.get(2).ok_or("缺少验证目录")?))}else{None};
+            let data=if let Some(dir)=&check_dir{std::fs::create_dir_all(dir)?;dir.join("history.json")}else{app.path().app_data_dir()?.join("recent-recordings.json")};
+            let region_store=data.with_file_name("last-region.json");
+            let last_region=load_last_region(&region_store);
+            let options_store=data.with_file_name("recording-options.json");
+            let options=std::fs::read_to_string(&options_store).ok().and_then(|text|serde_json::from_str::<RecordingOptions>(&text).ok()).filter(|options|options.validate().is_ok()).unwrap_or_default();
+            let output=check_dir.as_ref().map(|v|v.join("recordings")).unwrap_or_else(||legacy.join("Recordings"));
+            let import=if check_dir.is_some(){legacy.join("no-import")}else{legacy.clone()};
+            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),check_dir:check_dir.clone()});
+            app.manage(state.clone());
+            if let Some(dir)=&check_dir{if let Some(main)=app.get_webview_window("main"){std::fs::write(dir.join("boot-url.txt"),main.url()?.as_str())?;}}
+            use tauri::{menu::MenuBuilder,tray::TrayIconBuilder};
+            let menu=MenuBuilder::new(app).text("show","显示主窗口").text("pause","暂停 / 继续").text("stop","停止并保存").separator().text("quit","退出").build()?;
+            TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("GIF录制").menu(&menu).on_menu_event(|app,event|match event.id().as_ref(){"show"=>restore(app),"pause"=>pause_toggle(app),"stop"=>{let _=app.state::<Shared>().engine.stop();publish(app);},"quit"=>request_exit(app),_=>{}}).build(app)?;
+            let ticker=app.handle().clone();std::thread::spawn(move||{
+                loop {std::thread::sleep(Duration::from_millis(200));if state.exiting.load(Ordering::SeqCst){break;}
+                    state.commit_saved();
+                    let busy=state.busy();
+                    if !busy&&state.session_active.load(Ordering::SeqCst) {let ui=ticker.clone();let _=ticker.run_on_main_thread(move||{let current=ui.state::<Shared>();let Ok(_lifecycle)=current.lifecycle.try_lock() else{return;};if current.busy()||!current.session_active.swap(false,Ordering::SeqCst){return;}hide_recording_windows(&ui);let settled=current.engine.snapshot().status;{let mut settings=current.settings.lock().unwrap();if settled=="done"&&settings.target==CaptureTarget::Region{settings.region=None;}settings.pending=false;}reset_overlay(&ui);restore(&ui);});}
+                    let check=ticker.clone();let _=ticker.run_on_main_thread(move||{
+                        let current=check.state::<Shared>();let recording=current.engine.snapshot();
+                        let (region,countdown,changed,warning_changed,display)={let mut settings=current.settings.lock().unwrap();let changed=current.engine.is_busy()&&recording.region.is_some()&&recording.region!=settings.region;if changed{settings.region=recording.region;}let warning_changed=current.engine.is_busy()&&settings.control_warning!=recording.warning;if warning_changed{settings.control_warning=recording.warning.clone();}(settings.region,settings.countdown,changed,warning_changed,matches!(settings.target,CaptureTarget::Display{..}))};
+                        if let Some(region)=region{
+                            if changed||warning_changed{let _=show_controls(&check,region);if changed&&!display{let _=show_frame(&check,region);}}
+                            if countdown.is_none(){if let Some(w)=check.get_webview_window("controls"){if w.is_visible().unwrap_or(false)&&!platform::outside(&w,region){let _=w.hide();}}}
+                        }
+                    });publish(&ticker);
+                }
+            });
+            install_hotkeys(app.handle().clone());Ok(())
+        })
+        .on_window_event(|window,event|{
+            let app=window.app_handle();
+            match event {
+                tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();match window.label(){"main"=>request_exit(app),"selector"=>end_selection(app),"controls"=>{let _=app.state::<Shared>().engine.stop();},_=>{}}},
+                tauri::WindowEvent::ScaleFactorChanged{..} if window.label()=="controls"=>{let _=window.hide();},_=>{}
+            }
+        }).build(context).expect("无法启动轻录 GIF");
+    app.run(|app,event|if let tauri::RunEvent::ExitRequested{api,..}=event{if !app.state::<Shared>().exiting.load(Ordering::SeqCst){api.prevent_exit();request_exit(app);}});
+}
+fn install_hotkeys(app:tauri::AppHandle){
+    std::thread::spawn(move||unsafe {
+        use windows_sys::Win32::UI::{Input::KeyboardAndMouse::RegisterHotKey,WindowsAndMessaging::{GetMessageW,MSG,WM_HOTKEY}};
+        let mut conflicts=Vec::new();for (id,key) in [(1,0x78u32),(2,0x77),(3,0x79)]{if RegisterHotKey(std::ptr::null_mut(),id,0x4006,key)==0{conflicts.push(format!("Ctrl+Shift+F{}",key-0x6f));}}
+        if !conflicts.is_empty(){app.state::<Shared>().settings.lock().unwrap().warning=Some(format!("快捷键被占用，请使用控制条或托盘 {}",conflicts.join("、")));}
+        let mut message:MSG=std::mem::zeroed();while GetMessageW(&mut message,std::ptr::null_mut(),0,0)>0 {if message.message==WM_HOTKEY{let action=message.wParam;let ui=app.clone();let _=app.run_on_main_thread(move||match action{1=>{let ui2=ui.clone();std::thread::spawn(move||{let _=start_shortcut(&ui2);});},2=>pause_toggle(&ui),3=>{let _=ui.state::<Shared>().engine.stop();publish(&ui);},_=>{}});}}
+    });
+}
+fn start_shortcut(app:&tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>();let lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;
+    if state.busy(){return Err("已有录制正在进行".into());}
+    let (choose,fps,path)={let settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}(settings.target==CaptureTarget::Region&&settings.region.is_none(),settings.fps,settings.output.to_string_lossy().into_owned())};
+    if choose{show_selector(app,true,false,None)}else{state.reserve_start_locked()?;drop(lifecycle);start_countdown_reserved(app,fps,path,None)}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn state()->Shared {
+        let root=std::env::temp_dir().join(format!("lightgif-lock-{}",std::process::id()));
+        Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{
+            control_warning:None,target:CaptureTarget::Region,options:RecordingOptions::default(),
+            options_store:root.join("options.json"),region:None,last_region:None,region_store:root.join("region.json"),
+            output:root.clone(),fps:10,history:HistoryStore::load(root.join("history.json"),&root),
+            warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false,
+        }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),check_dir:None})
+    }
+    #[test]
+    fn countdown_reservation_obeys_lifecycle(){
+        let state=state();
+        let _mutation=state.lifecycle.lock().unwrap();
+        let contender=state.clone();
+        assert!(std::thread::spawn(move||contender.reserve_start()).join().unwrap().is_err());
+        assert!(!state.starting.load(Ordering::SeqCst));
+    }
+}
