@@ -17,7 +17,7 @@ use recorder::Recorder;
 use history::HistoryStore;
 
 struct Settings { control_warning:Option<String>, target:CaptureTarget, options:RecordingOptions, options_store:PathBuf, region:Option<Region>, last_region:Option<Region>, region_store:PathBuf, output:PathBuf, fps:u32, history:HistoryStore, warning:Option<String>, selecting:bool, pending:bool, moving:bool, countdown:Option<u32>, cancelled:bool }
-struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, check_dir:Option<PathBuf> }
+struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, controls_relayout:AtomicBool, check_dir:Option<PathBuf> }
 type Shared = Arc<DesktopState>;
 impl DesktopState {
     fn reserve_start(&self)->Result<(),String>{
@@ -25,15 +25,17 @@ impl DesktopState {
         self.reserve_start_locked()
     }
     fn reserve_start_locked(&self)->Result<(),String>{
-        if self.engine.is_busy(){return Err("已有录制正在进行".into());}
+        if self.engine.is_busy()||self.session_active.load(Ordering::SeqCst){return Err("已有录制正在进行".into());}
         if self.starting.swap(true,Ordering::SeqCst){return Err("录制正在启动".into());}Ok(())
     }
     fn snapshot(&self)->AppSnapshot {
-        let recording=self.engine.snapshot(); let settings=self.settings.lock().unwrap();
+        let mut recording=self.engine.snapshot(); let settings=self.settings.lock().unwrap();
+        if recording.status=="done"&&self.session_active.load(Ordering::SeqCst){recording.status="saving".into();}
         let region=if self.engine.is_busy(){recording.region.or(settings.region)}else{settings.region};
-        AppSnapshot{capture_target:settings.target.clone(),recording_options:settings.options,output_size:if self.engine.is_busy(){recording.output_size}else{region.map(capture::output_size)},recording_warning:if self.engine.is_busy(){recording.warning}else{None},status:recording.status,region,last_region:settings.last_region,output_dir:settings.output.to_string_lossy().into(),fps:settings.fps,elapsed_ms:recording.elapsed_ms,frames:recording.frames,dropped_frames:recording.dropped_frames,error:recording.error,history:settings.history.entries.clone(),shortcut_warning:settings.warning.clone(),pending_start:settings.pending,countdown:settings.countdown}
+        AppSnapshot{capture_target:settings.target.clone(),recording_options:settings.options,output_size:if self.engine.is_busy(){recording.output_size}else{region.map(|r|capture::output_size(r,settings.options.max_dimension))},recording_warning:if self.engine.is_busy(){recording.warning}else{None},status:recording.status,region,last_region:settings.last_region,output_dir:settings.output.to_string_lossy().into(),fps:settings.fps,elapsed_ms:recording.elapsed_ms,frames:recording.frames,dropped_frames:recording.dropped_frames,error:recording.error,history:settings.history.entries.clone(),shortcut_warning:settings.warning.clone(),pending_start:settings.pending,countdown:settings.countdown}
     }
-    fn busy(&self)->bool{self.starting.load(Ordering::SeqCst)||self.engine.is_busy()}
+    fn workers_busy(&self)->bool{self.starting.load(Ordering::SeqCst)||self.engine.is_busy()}
+    fn busy(&self)->bool{self.workers_busy()||self.session_active.load(Ordering::SeqCst)}
     fn commit_saved(&self){let mut settings=self.settings.lock().unwrap();if let Some(result)=self.engine.take_result(){if let Err(error)=settings.history.add(&result.path,result.duration_ms){settings.warning=Some(format!("最近记录保存失败 {error}"));}}}
 }
 struct StartingGuard(Shared);
@@ -78,23 +80,27 @@ fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
     let w=match app.get_webview_window("controls"){
         Some(w)=>w,
         None=>{let w=WebviewWindowBuilder::new(app,"controls",WebviewUrl::App("index.html?window=controls".into()))
-            .title("录制控制").inner_size(CHIP_W,CHIP_H).decorations(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
+            .title("录制控制").inner_size(CHIP_W,CHIP_H).transparent(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
             platform::exclude(&w);w}
     };
     let scale=w.scale_factor().unwrap_or(1.0);
     let has_warning=app.state::<Shared>().engine.is_busy()&&app.state::<Shared>().engine.snapshot().warning.is_some();
-    let size=((CHIP_W*scale).ceil() as i32,((if has_warning{96.0}else{CHIP_H})*scale).ceil() as i32);
     let _=w.hide();
+    w.set_size(PhysicalSize::new((CHIP_W*scale).ceil() as u32,((if has_warning{96.0}else{CHIP_H})*scale).ceil() as u32)).map_err(|e|e.to_string())?;
+    // 停靠与 GetWindowRect 的避让检查使用同一外框尺寸，包括 Windows 隐形边框。
+    let outer=w.outer_size().map_err(|e|e.to_string())?;
+    let size=(outer.width as i32,outer.height as i32);
     if let Some(monitor)=selection::monitor_for_region(region,&platform::monitors()){
         if let Some((x,y))=selection::place(region,size,monitor){
-            let _=w.set_size(PhysicalSize::new(size.0.max(1) as u32,size.1.max(1) as u32));
-            let _=w.set_position(PhysicalPosition::new(x,y));
+            w.set_position(PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
+            // Tauri 的窗口操作可能排入 UI 线程；同步读取位置后再查询原生外框。
+            w.outer_position().map_err(|e|e.to_string())?;
             if platform::outside(&w,region){w.show().map_err(|e|e.to_string())?;if platform::outside(&w,region){return Ok(());}let _=w.hide();}
         }
         if app.state::<Shared>().settings.lock().unwrap().countdown.is_some(){
             let (x,y)=selection::countdown_place(region,size,monitor);
             w.set_position(PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
-            w.set_size(PhysicalSize::new(size.0 as u32,size.1 as u32)).map_err(|e|e.to_string())?;w.show().map_err(|e|e.to_string())?;
+            w.show().map_err(|e|e.to_string())?;
         }
     }
     Ok(())
@@ -180,7 +186,7 @@ fn pause_toggle(app:&tauri::AppHandle){let s=app.state::<Shared>();if s.engine.s
 fn request_exit(app:&tauri::AppHandle){
     let state=app.state::<Shared>().inner().clone();if state.exiting.swap(true,Ordering::SeqCst){return;}
     let handle=app.clone();
-    std::thread::spawn(move||{while state.starting.load(Ordering::SeqCst){std::thread::sleep(Duration::from_millis(20));}let _=state.engine.stop();while state.busy(){std::thread::sleep(Duration::from_millis(20));}state.commit_saved();handle.exit(0);});
+    std::thread::spawn(move||{while state.starting.load(Ordering::SeqCst){std::thread::sleep(Duration::from_millis(20));}let _=state.engine.stop();while state.workers_busy(){std::thread::sleep(Duration::from_millis(20));}state.commit_saved();handle.exit(0);});
 }
 
 #[tauri::command] fn get_app_state(state:State<Shared>)->AppSnapshot{state.settings.lock().unwrap().history.prune();state.snapshot()}
@@ -275,7 +281,13 @@ fn request_exit(app:&tauri::AppHandle){
 }
 
 #[tauri::command] fn ui_check_artifact(path:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;let source=std::fs::canonicalize(path).map_err(|e|e.to_string())?;let root=std::fs::canonicalize(dir).map_err(|e|e.to_string())?;if !source.starts_with(root){return Err("验证文件不在测试目录".into());}std::fs::copy(source,dir.join("ipc-smoke.gif")).map_err(|e|e.to_string())?;Ok(())}
-#[tauri::command] fn ui_check_windows(app:tauri::AppHandle)->Result<serde_json::Value,String>{let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;let invalid=dir.join("blocked-output");std::fs::write(&invalid,b"test").map_err(|e|e.to_string())?;Ok(serde_json::json!({"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":app.get_webview_window("controls").is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))}
+#[tauri::command] fn ui_check_windows(app:tauri::AppHandle)->Result<serde_json::Value,String>{
+    let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;
+    let invalid=dir.join("blocked-output");std::fs::write(&invalid,b"test").map_err(|e|e.to_string())?;
+    let controls=app.get_webview_window("controls");let region=state.snapshot().region;
+    let geometry=controls.as_ref().map(|w|serde_json::json!({"innerSize":w.inner_size().ok(),"outerSize":w.outer_size().ok(),"position":w.outer_position().ok(),"scaleFactor":w.scale_factor().ok(),"outside":region.is_some_and(|r|platform::outside(w,r))}));
+    Ok(serde_json::json!({"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":controls.is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsGeometry":geometry,"workAreas":platform::monitors(),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))
+}
 #[tauri::command] fn ui_check_progress(stage:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;std::fs::write(dir.join("progress.txt"),stage).map_err(|e|e.to_string())}
 #[tauri::command] async fn ui_check_shortcut(app:tauri::AppHandle)->Result<(),String>{
     if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}start_shortcut(&app)
@@ -328,7 +340,7 @@ pub fn run(){
             let options=std::fs::read_to_string(&options_store).ok().and_then(|text|serde_json::from_str::<RecordingOptions>(&text).ok()).filter(|options|options.validate().is_ok()).unwrap_or_default();
             let output=check_dir.as_ref().map(|v|v.join("recordings")).unwrap_or_else(||legacy.join("Recordings"));
             let import=if check_dir.is_some(){legacy.join("no-import")}else{legacy.clone()};
-            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),check_dir:check_dir.clone()});
+            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone()});
             app.manage(state.clone());
             if let Some(dir)=&check_dir{if let Some(main)=app.get_webview_window("main"){std::fs::write(dir.join("boot-url.txt"),main.url()?.as_str())?;}}
             use tauri::{menu::MenuBuilder,tray::TrayIconBuilder};
@@ -337,13 +349,14 @@ pub fn run(){
             let ticker=app.handle().clone();std::thread::spawn(move||{
                 loop {std::thread::sleep(Duration::from_millis(200));if state.exiting.load(Ordering::SeqCst){break;}
                     state.commit_saved();
-                    let busy=state.busy();
-                    if !busy&&state.session_active.load(Ordering::SeqCst) {let ui=ticker.clone();let _=ticker.run_on_main_thread(move||{let current=ui.state::<Shared>();let Ok(_lifecycle)=current.lifecycle.try_lock() else{return;};if current.busy()||!current.session_active.swap(false,Ordering::SeqCst){return;}hide_recording_windows(&ui);let settled=current.engine.snapshot().status;{let mut settings=current.settings.lock().unwrap();if settled=="done"&&settings.target==CaptureTarget::Region{settings.region=None;}settings.pending=false;}reset_overlay(&ui);restore(&ui);});}
+                    let busy=state.workers_busy();
+                    if !busy&&state.session_active.load(Ordering::SeqCst) {let ui=ticker.clone();let _=ticker.run_on_main_thread(move||{let current=ui.state::<Shared>();let Ok(_lifecycle)=current.lifecycle.try_lock() else{return;};if current.workers_busy()||!current.session_active.load(Ordering::SeqCst){return;}hide_recording_windows(&ui);let settled=current.engine.snapshot().status;{let mut settings=current.settings.lock().unwrap();if settled=="done"&&settings.target==CaptureTarget::Region{settings.region=None;}settings.pending=false;}reset_overlay(&ui);restore(&ui);current.session_active.store(false,Ordering::SeqCst);});}
                     let check=ticker.clone();let _=ticker.run_on_main_thread(move||{
                         let current=check.state::<Shared>();let recording=current.engine.snapshot();
                         let (region,countdown,changed,warning_changed,display)={let mut settings=current.settings.lock().unwrap();let changed=current.engine.is_busy()&&recording.region.is_some()&&recording.region!=settings.region;if changed{settings.region=recording.region;}let warning_changed=current.engine.is_busy()&&settings.control_warning!=recording.warning;if warning_changed{settings.control_warning=recording.warning.clone();}(settings.region,settings.countdown,changed,warning_changed,matches!(settings.target,CaptureTarget::Display{..}))};
+                        let relayout=current.controls_relayout.swap(false,Ordering::SeqCst)&&(current.engine.is_busy()||countdown.is_some());
                         if let Some(region)=region{
-                            if changed||warning_changed{let _=show_controls(&check,region);if changed&&!display{let _=show_frame(&check,region);}}
+                            if changed||warning_changed||relayout{let _=show_controls(&check,region);if changed&&!display{let _=show_frame(&check,region);}}
                             if countdown.is_none(){if let Some(w)=check.get_webview_window("controls"){if w.is_visible().unwrap_or(false)&&!platform::outside(&w,region){let _=w.hide();}}}
                         }
                     });publish(&ticker);
@@ -355,7 +368,7 @@ pub fn run(){
             let app=window.app_handle();
             match event {
                 tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();match window.label(){"main"=>request_exit(app),"selector"=>end_selection(app),"controls"=>{let _=app.state::<Shared>().engine.stop();},_=>{}}},
-                tauri::WindowEvent::ScaleFactorChanged{..} if window.label()=="controls"=>{let _=window.hide();},_=>{}
+                tauri::WindowEvent::ScaleFactorChanged{..} if window.label()=="controls"=>{let _=window.hide();app.state::<Shared>().controls_relayout.store(true,Ordering::SeqCst);},_=>{}
             }
         }).build(context).expect("无法启动轻录 GIF");
     app.run(|app,event|if let tauri::RunEvent::ExitRequested{api,..}=event{if !app.state::<Shared>().exiting.load(Ordering::SeqCst){api.prevent_exit();request_exit(app);}});
@@ -385,7 +398,7 @@ mod tests {
             options_store:root.join("options.json"),region:None,last_region:None,region_store:root.join("region.json"),
             output:root.clone(),fps:10,history:HistoryStore::load(root.join("history.json"),&root),
             warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false,
-        }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),check_dir:None})
+        }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:None})
     }
     #[test]
     fn countdown_reservation_obeys_lifecycle(){
@@ -394,5 +407,17 @@ mod tests {
         let contender=state.clone();
         assert!(std::thread::spawn(move||contender.reserve_start()).join().unwrap().is_err());
         assert!(!state.starting.load(Ordering::SeqCst));
+    }
+    #[test]
+    fn completed_session_stays_busy_until_ui_cleanup(){
+        let state=state();
+        state.session_active.store(true,Ordering::SeqCst);
+        assert!(!state.workers_busy());
+        assert!(state.busy());
+        assert!(state.reserve_start().is_err());
+        assert!(!state.starting.load(Ordering::SeqCst));
+        state.session_active.store(false,Ordering::SeqCst);
+        assert!(!state.busy());
+        state.reserve_start().unwrap();
     }
 }

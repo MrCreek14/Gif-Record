@@ -4,7 +4,7 @@ import type { AppSnapshot, AppStatus } from "./types";
 
 function snapshot(status: AppStatus, withRegion = true): AppSnapshot {
   return {
-    captureTarget: { kind: "region" }, recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false }, outputSize: null, recordingWarning: null,
+    captureTarget: { kind: "region" }, recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false, maxDimension: 0 }, outputSize: null, recordingWarning: null,
     status,
     region: withRegion ? { x: 0, y: 0, width: 800, height: 450 } : null,
     outputDir: "D:\\Recordings",

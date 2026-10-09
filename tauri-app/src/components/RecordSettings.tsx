@@ -14,8 +14,8 @@ export function RecordSettings({ snapshot, controls, sources, mode, onModeChange
   const active = snapshot.status === "recording" || snapshot.status === "paused";
   const locked = active || controls.locked || busy;
   const region = mode === snapshot.captureTarget.kind ? snapshot.region : null;
-  const output = region ? snapshot.outputSize ?? estimateOutputSize(region) : null;
   const options = snapshot.recordingOptions;
+  const output = region ? snapshot.outputSize ?? estimateOutputSize(region, options.maxDimension) : null;
   return <Panel
     title="录制工作台"
     action={<span className="text-xs text-slate-500">{locked ? "参数已锁定" : "准备你的录制"}</span>}
@@ -36,7 +36,7 @@ export function RecordSettings({ snapshot, controls, sources, mode, onModeChange
         {region ? <>
           <p className="mt-3 text-lg font-semibold tabular-nums tracking-tight text-slate-900">{region.width} × {region.height}<span className="ml-2 text-xs font-normal text-slate-500">物理像素</span>
           </p>
-          <p className="mt-1 text-xs leading-5 text-slate-500">GIF 输出 {output?.width} × {output?.height}{mode === "window" ? " · 随窗口移动" : mode === "display" ? " · 包含任务栏" : " · 最大边 960 像素"}</p>
+          <p className="mt-1 text-xs leading-5 text-slate-500">GIF 输出 {output?.width} × {output?.height}{mode === "window" ? " · 随窗口移动" : mode === "display" ? " · 包含任务栏" : ""}</p>
         </> : <p className="mt-3 text-xs leading-6 text-slate-500">{mode === "region" ? "拖选屏幕上的内容，确认后即可开始录制。" : "从上方列表选择录制目标。"}</p>}
         {mode === "region" && <>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -53,6 +53,21 @@ export function RecordSettings({ snapshot, controls, sources, mode, onModeChange
           </div>
           <p className="mt-3 text-xs leading-5 text-slate-500">按住 Space 拖动选框，Enter 确认，Esc 取消。</p>
         </>}
+      </div>
+      <div>
+        <label htmlFor="output-size" className="mb-2 block text-xs font-semibold text-slate-700">输出尺寸</label>
+        <select
+          id="output-size"
+          value={options.maxDimension}
+          disabled={locked}
+          onChange={event => void onOptionsChange({ ...options, maxDimension: Number(event.target.value) })}
+          className="app-select w-full">
+          <option value={0}>原始尺寸</option>
+          <option value={1920}>最长边 1920 像素</option>
+          <option value={1280}>最长边 1280 像素</option>
+          <option value={960}>最长边 960 像素</option>
+        </select>
+        <p className="mt-2 text-xs leading-5 text-slate-500">原始尺寸保留画面细节；缩小尺寸可减少文件大小和编码耗时。</p>
       </div>
       <div>
         <div className="mb-2 flex items-center justify-between gap-2 text-xs">
@@ -80,7 +95,7 @@ export function RecordSettings({ snapshot, controls, sources, mode, onModeChange
             checked={options[item.key as keyof Pick<RecordingOptions, "recordCursor" | "optimizeColors">]}
             onChange={event => void onOptionsChange({ ...options, [item.key]: event.target.checked })}
             className="h-4 w-4 accent-blue-600" />{item.label}</label>)}</div>
-        <p className="mt-2 text-xs leading-5 text-slate-500">色彩优化会增加抖动，可能增加编码耗时和文件大小。</p>
+        <p className="mt-2 text-xs leading-5 text-slate-500">按画面生成色表。渐变优化会增加少量颗粒，可能增加编码耗时和文件大小。</p>
       </div>
       {active && <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-3 text-center text-xs text-slate-500">
         <span>有效时长<strong className="mt-1 block text-sm text-slate-800">{formatDuration(snapshot.elapsedMs)}</strong>

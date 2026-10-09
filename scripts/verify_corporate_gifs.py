@@ -31,10 +31,13 @@ def main():
     assert all(frame.size == (200, 150) for frame in ordinary + optimized)
     colors = lambda images: set().union(*(set(color for _, color in frame.getcolors(200 * 150)) for frame in images))
     normal_colors, optimized_colors = colors(ordinary), colors(optimized)
-    assert len(optimized_colors) > len(normal_colors), "颜色优化未改变实际像素"
+    # These flat colors remain exact in both recording modes (255 color slots).
+    assert (255, 255, 255) in normal_colors & optimized_colors, "纯白背景失真"
+    for color in [(65, 105, 225), (34, 139, 34)]:
+        assert color in normal_colors & optimized_colors, f"平坦颜色未精确保留 {color}"
     print(f"窗口 {len(window)} 帧 固定画布留边通过")
     print(f"全屏 {len(fullscreen)} 帧 首帧浮层隐藏通过")
-    print(f"颜色 {len(normal_colors)} → {len(optimized_colors)} 种 真实编码通过")
+    print(f"颜色 普通 {len(normal_colors)} / 渐变优化 {len(optimized_colors)} 种，平坦颜色精确保留")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ export interface Region {
   height: number;
 }
 
-export interface RecordingOptions { fps: number; recordCursor: boolean; optimizeColors: boolean }
+export interface RecordingOptions { fps: number; recordCursor: boolean; optimizeColors: boolean; maxDimension: number }
 export type CaptureTarget = { kind: "region" } | { kind: "window"; handle: number; processId: number } | { kind: "display"; id: string };
 export interface OutputSize { width: number; height: number }
 export interface CaptureWindow { handle: number; processId: number; title: string; region: Region }

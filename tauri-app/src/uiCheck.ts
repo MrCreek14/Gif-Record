@@ -1,7 +1,46 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import type { AppSnapshot, SelectionContext, CaptureSources, RecordingPreview } from "./types";
+import type { AppSnapshot, SelectionContext, CaptureSources, RecordingPreview, Region } from "./types";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function checkBottomControls(outputDir: string, monitor: Region) {
+  const state = () => invoke<AppSnapshot>("get_app_state");
+  const windows = () => invoke<{ controlsVisible: boolean; controlsGeometry: { outside: boolean }; busy: boolean }>("ui_check_windows");
+  const bottom = monitor.y + monitor.height;
+  const regions = [
+    { x: monitor.x + 100, y: bottom - 190, width: 400, height: 150 },
+    { x: monitor.x + Math.round(monitor.width * 0.13), y: monitor.y + 139, width: Math.floor(monitor.width * 0.79), height: monitor.height - 209 },
+  ];
+  const geometry = [];
+  for (const region of regions) {
+    await invoke("ui_check_progress", { stage: "bottom-controls" });
+    await invoke("set_region", { region });
+    await invoke("prepare_recording", { fps: 10, outputDir });
+    await wait(400);
+    const countdown = await windows();
+    if (!countdown.controlsVisible || !countdown.controlsGeometry.outside) throw new Error(`底部选区倒计时停靠失败 ${JSON.stringify({ region, countdown })}`);
+    const deadline = Date.now() + 8000;
+    while ((await state()).status !== "recording" && Date.now() < deadline) await wait(100);
+    if ((await state()).status !== "recording") throw new Error("底部选区录制未开始");
+    await wait(400);
+    const recording = await windows();
+    if (!recording.controlsVisible || !recording.controlsGeometry.outside) throw new Error(`底部选区录制控制条隐藏 ${JSON.stringify({ region, recording })}`);
+    await invoke("pause_recording"); await wait(300);
+    if (!(await windows()).controlsVisible || (await state()).status !== "paused") throw new Error("底部选区暂停控制条隐藏");
+    const moved = { ...region, y: bottom - region.height };
+    await invoke("move_recording_region", { region: moved }); await wait(300);
+    const paused = await windows();
+    if (!paused.controlsVisible || !paused.controlsGeometry.outside) throw new Error(`贴底移动后控制条隐藏 ${JSON.stringify({ moved, paused })}`);
+    await invoke("resume_recording"); await wait(300);
+    if (!(await windows()).controlsVisible) throw new Error("底部选区继续录制后控制条隐藏");
+    await invoke("stop_recording");
+    const saveDeadline = Date.now() + 15000;
+    while (((await state()).status !== "done" || (await windows()).busy) && Date.now() < saveDeadline) await wait(100);
+    if ((await windows()).busy || (await state()).status !== "done") throw new Error("底部选区保存失败");
+    geometry.push({ region, recording, moved, paused });
+  }
+  return geometry;
+}
 
 export async function runUiCheck() {
   try {
@@ -176,8 +215,11 @@ export async function runUiCheck() {
     const reuseSaveDeadline = Date.now() + 10000;
     while ((await state()).status !== "done" && Date.now() < reuseSaveDeadline) await wait(100);
     if ((await state()).status !== "done" || (await state()).frames < 1) throw new Error("复用区域未保存");
+    const monitor = selection.monitors.find(m => m.x <= 100 && m.x + m.width > 100) ?? selection.monitors[0];
+    if (!monitor) throw new Error("缺少底部停靠测试显示器");
+    const bottomControls = await checkBottomControls(initial.outputDir, monitor);
     const corporate = await checkCorporate(initial.outputDir);
-    await invoke("finish_ui_check", { report: { ok: true, corporate, activeWallMs: activeWall, pausedWallMs: pausedWall, elapsedMs: final.elapsedMs, frames: final.frames, droppedFrames: final.droppedFrames, thumbnail: true, historyDeleted: true, failureRestored: true, renamed: true, countdownTested: true, selectionAutoStartTested: true, repeatedSelections: 5, reuseAutoStartTested: true, selectorBounds: selection.bounds, scaleFactor: selection.scaleFactor } });
+    await invoke("finish_ui_check", { report: { ok: true, corporate, bottomControls, activeWallMs: activeWall, pausedWallMs: pausedWall, elapsedMs: final.elapsedMs, frames: final.frames, droppedFrames: final.droppedFrames, thumbnail: true, historyDeleted: true, failureRestored: true, renamed: true, countdownTested: true, selectionAutoStartTested: true, repeatedSelections: 5, reuseAutoStartTested: true, selectorBounds: selection.bounds, scaleFactor: selection.scaleFactor } });
   } catch (error) {
     await invoke("ui_check_target", { action: "restore" }).catch(() => undefined);
     await invoke("finish_ui_check", { report: { ok: false, error: String(error), snapshot: await invoke("get_app_state").catch(() => null) } });
@@ -208,7 +250,7 @@ async function checkCorporate(outputDir: string) {
   const sources = await invoke<CaptureSources>("get_capture_sources");
   if (!sources.windows.some(item => item.handle === target.handle && item.processId === target.processId)) throw new Error("专用窗口未列入来源");
   await invoke("set_capture_target", { target: { kind: "window", ...target } });
-  const options = { fps: 24, recordCursor: false, optimizeColors: true };
+  const options = { fps: 24, recordCursor: false, optimizeColors: true, maxDimension: 0 };
   const assertLocked = async () => {
     const attempts = await Promise.allSettled([
       invoke("set_recording_options", { options: { ...options, fps: 30 } }),
@@ -250,7 +292,7 @@ async function checkCorporate(outputDir: string) {
   const display = sources.displays.find(item => item.current) ?? sources.displays[0]; if (!display) throw new Error("缺少显示器");
   await invoke("ui_check_target", { action: "fullscreen" }); await wait(300);
   await invoke("set_capture_target", { target: { kind: "display", id: display.id } });
-  await invoke("prepare_recording", { fps: 30, outputDir, options: { fps: 30, recordCursor: false, optimizeColors: false } });
+  await invoke("prepare_recording", { fps: 30, outputDir, options: { fps: 30, recordCursor: false, optimizeColors: false, maxDimension: 960 } });
   if (!(await windows()).controlsVisible) throw new Error("全屏倒计时不可见");
   await invoke("cancel_countdown"); await settled();
   await invoke("prepare_recording", { fps: 30, outputDir });
@@ -267,7 +309,7 @@ async function checkCorporate(outputDir: string) {
   await invoke("set_capture_target", { target: { kind: "region" } });
   await invoke("set_region", { region: { x: 100, y: 100, width: 200, height: 150 } });
   for (const optimizeColors of [false, true]) {
-    await invoke("set_recording_options", { options: { fps: 10, recordCursor: false, optimizeColors } });
+    await invoke("set_recording_options", { options: { fps: 10, recordCursor: false, optimizeColors, maxDimension: 0 } });
     await invoke("start_recording", { fps: 10, outputDir }); await markSession(); await wait(500); await invoke("stop_recording"); await saved(optimizeColors ? "optimized.gif" : "default.gif");
     await invoke("set_region", { region: { x: 100, y: 100, width: 200, height: 150 } });
   }

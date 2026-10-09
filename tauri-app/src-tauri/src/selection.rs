@@ -19,7 +19,8 @@ pub fn place(region:Region,size:(i32,i32),monitor:Region)->Option<(i32,i32)>{
     let(w,h)=size;
     let left=monitor.x+MARGIN;let top=monitor.y+MARGIN;
     let right=monitor.x+monitor.width as i32-MARGIN;let bottom=monitor.y+monitor.height as i32-MARGIN;
-    let max_x=(right-w).max(left);let max_y=(bottom-h).max(top);
+    if w<=0||h<=0||w>right-left||h>bottom-top{return None;}
+    let max_x=right-w;let max_y=bottom-h;
     let centered_x=(region.x+(region.width as i32-w)/2).clamp(left,max_x);
     let centered_y=(region.y+(region.height as i32-h)/2).clamp(top,max_y);
     let candidates=[(centered_x,region.y+region.height as i32+GAP),(centered_x,region.y-h-GAP),(region.x+region.width as i32+GAP,centered_y),(region.x-w-GAP,centered_y)];
@@ -32,6 +33,28 @@ pub fn countdown_place(region:Region,size:(i32,i32),monitor:Region)->(i32,i32){p
 const MONITOR:Region=Region{x:0,y:0,width:1920,height:1080};
 #[test]fn chip_prefers_below_center(){assert_eq!(place(Region{x:100,y:100,width:400,height:300},(360,64),MONITOR),Some((120,408)));}
 #[test]fn chip_flips_above_near_bottom(){assert_eq!(place(Region{x:100,y:900,width:400,height:150},(360,64),MONITOR),Some((120,828)));}
+#[test]fn chip_uses_physical_outer_height_above_bottom_region(){
+    let monitor=Region{x:0,y:0,width:2560,height:1390};
+    let region=Region{x:100,y:1200,width:400,height:150};
+    // 125% DPI 下旧控制条内容高 80，含隐形边框的外框高 90。
+    let size=(543,90);let(x,y)=place(region,size,monitor).unwrap();
+    assert_eq!(y,1102);assert!(y+size.1<=region.y-GAP);
+    assert!(contained(Region{x,y,width:size.0 as u32,height:size.1 as u32},monitor));
+}
+#[test]fn chip_bottom_placement_stays_outside_at_multiple_scales(){
+    for scale in [1.0_f64,1.25,1.5,2.0]{
+        for monitor_x in [0,-2560]{
+            let monitor=Region{x:monitor_x,y:-100,width:2560,height:1390};
+            let size=((420.0*scale).ceil() as i32,(96.0*scale).ceil() as i32);
+            let top=(139.0*scale).ceil() as i32;
+            let region=Region{x:monitor_x+329,y:monitor.y+top,width:2029,height:monitor.height-top as u32};
+            let(x,y)=place(region,size,monitor).unwrap();
+            assert!(!overlaps(x,y,size.0,size.1,region));
+            assert!(contained(Region{x,y,width:size.0 as u32,height:size.1 as u32},monitor));
+        }
+    }
+}
+#[test]fn chip_cannot_fit_in_too_small_work_area(){assert_eq!(place(Region{x:20,y:20,width:20,height:20},(420,64),Region{x:0,y:0,width:400,height:300}),None);}
 #[test]fn chip_moves_to_side_when_full_height(){assert_eq!(place(Region{x:400,y:0,width:200,height:1080},(360,64),MONITOR),Some((608,508)));}
 #[test]fn chip_clamps_into_negative_monitor(){let monitor=Region{x:-1920,y:0,width:1920,height:1080};assert_eq!(place(Region{x:-1900,y:100,width:100,height:300},(360,64),monitor),Some((-1912,408)));}
 #[test]fn chip_hidden_when_region_covers_monitor(){assert_eq!(place(Region{x:0,y:0,width:1920,height:1080},(360,64),MONITOR),None);}

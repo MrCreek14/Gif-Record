@@ -159,7 +159,7 @@ function createMockBridge(preview: string | null): Bridge {
   const demo = new URLSearchParams(window.location.search).get("demo");
   let state: AppSnapshot = {
     captureTarget: { kind: "region" },
-    recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false },
+    recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false, maxDimension: 0 },
     outputSize: null,
     recordingWarning: null,
     status: demo === "paused" ? "paused" : demo === "recording" ? "recording" : "idle",

@@ -1,5 +1,5 @@
-//! Synthetic encode benchmark. Measures index mapping + GIF frame writing
-//! (including global palette and trailer) into an in-memory buffer. Disk and
+//! Synthetic encode benchmark. Measures adaptive quantization + GIF frame writing
+//! (including local palettes and trailer) into an in-memory buffer. Disk and
 //! screen capture are deliberately excluded.
 
 use crate::palette;
@@ -17,12 +17,6 @@ const DELAY_MS: u64 = 100;
 pub fn run(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create benchmark dir: {e}"))?;
 
-    // Time the one-off global palette + lookup table initialization.
-    let t0 = Instant::now();
-    let _ = palette::lut();
-    let _ = palette::palette_flat();
-    let palette_init_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
     let gradient = gradient_frame();
     let noise = noise_frame();
 
@@ -34,8 +28,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     std::fs::write(dir.join("noise.gif"), &noise_bytes).map_err(|e| format!("write noise.gif: {e}"))?;
 
     let json = format!(
-        "{{\n  \"resolution\": \"{W}x{H}\",\n  \"palette_init_ms\": {:.3},\n  \"runs_per_pattern\": {RUNS},\n  \"frames_per_run\": {FRAMES},\n  \"delay_ms\": {DELAY_MS},\n  \"patterns\": {{\n    \"gradient\": {{\"runs_ms\": [{}], \"bytes\": {}}},\n    \"noise\": {{\"runs_ms\": [{}], \"bytes\": {}}}\n  }}\n}}\n",
-        palette_init_ms,
+        "{{\n  \"resolution\": \"{W}x{H}\",\n  \"palette_mode\": \"adaptive\",\n  \"runs_per_pattern\": {RUNS},\n  \"frames_per_run\": {FRAMES},\n  \"delay_ms\": {DELAY_MS},\n  \"patterns\": {{\n    \"gradient\": {{\"runs_ms\": [{}], \"bytes\": {}}},\n    \"noise\": {{\"runs_ms\": [{}], \"bytes\": {}}}\n  }}\n}}\n",
         fmt_runs(&grad_runs),
         grad_bytes.len(),
         fmt_runs(&noise_runs),
@@ -61,9 +54,10 @@ fn bench_pattern(base: &[u8]) -> Result<(Vec<u8>, Vec<f64>), String> {
     for _ in 0..RUNS {
         let t = Instant::now();
         let mut stream = GifStream::new(Vec::new(), W as u16, H as u16)?;
+        let mut quantizer = palette::RecordingQuantizer::default();
         for (i, f) in frames.iter().enumerate() {
-            let idx = palette::map_bgra_to_indices(f);
-            stream.push(idx, i as u64 * DELAY_MS)?;
+            let frame = quantizer.quantize(f.clone(),W as u32,H as u32,false)?;
+            stream.push(frame, i as u64 * DELAY_MS)?;
         }
         let bytes = stream.finish(frames.len() as u64 * DELAY_MS)?;
         runs.push(t.elapsed().as_secs_f64() * 1000.0);

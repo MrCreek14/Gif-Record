@@ -35,7 +35,7 @@ export function CaptureSourcePicker({ target, sources, busy, mode, onModeChange,
           if (mode === "window") { const window = sources.windows.find(item => String(item.handle) === event.target.value); if (window) void onChange({ kind: "window", handle: window.handle, processId: window.processId }); }
           else void onChange({ kind: "display", id: event.target.value });
         }}
-        className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700">
+        className="app-select min-w-0 flex-1">
         <option value="" disabled>{mode === "window" ? "选择可见应用窗口" : "选择一块显示器"}</option>
         {mode === "window" ? sources.windows.map(window => <option key={window.handle} value={window.handle}>{window.title}</option>) : sources.displays.map(display => <option key={display.id} value={display.id}>{display.name} · {display.region.width} × {display.region.height}{display.current ? " · 当前" : ""}</option>)}
       </select>
@@ -44,7 +44,7 @@ export function CaptureSourcePicker({ target, sources, busy, mode, onModeChange,
         title="刷新来源"
         disabled={busy}
         onClick={() => void onRefresh()}
-        className="secondary-button h-9 w-9 shrink-0 !p-0">
+        className="secondary-button h-10 w-10 shrink-0 !p-0">
         <ArrowsClockwise size={16} />
       </button>
     </div>}

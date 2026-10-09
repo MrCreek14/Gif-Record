@@ -82,12 +82,12 @@ export function HistoryList({
         {page.items.map((entry) => {
           const source = entry.thumbnail ?? thumbs[entry.id] ?? null;
           return (
-            <li key={entry.id} className="mb-2.5 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
+            <li key={entry.id} className="history-row mb-2.5 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
               <button
                 type="button"
                 onClick={() => onPreview(entry)}
                 title={`预览 ${entry.name}`}
-                className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 transition-colors duration-150 hover:border-blue-300"
+                className="history-thumbnail h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
               >
                 {source ? (
                   <img src={source} alt="" className="h-full w-full object-contain" />

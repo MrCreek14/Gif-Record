@@ -3,8 +3,8 @@ export const FPS_PRESETS = [10, 15, 24, 30] as const;
 /**
  * 输出尺寸
  */
-export function estimateOutputSize(region: Region): OutputSize {
-  const scale = Math.min(1, 960 / Math.max(region.width, region.height));
+export function estimateOutputSize(region: Region, maxDimension = 0): OutputSize {
+  const scale = maxDimension > 0 ? Math.min(1, maxDimension / Math.max(region.width, region.height)) : 1;
   return { width: Math.max(1, Math.floor(region.width * scale)), height: Math.max(1, Math.floor(region.height * scale)) };
 }
 /**

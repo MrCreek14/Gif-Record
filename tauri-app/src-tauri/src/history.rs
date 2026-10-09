@@ -97,7 +97,7 @@ fn thumbnail(path:&Path)->Option<String> {
     use super::*;
     #[test] fn preview_requires_registered_existing_gif(){
         let dir=std::env::temp_dir().join(format!("lightgif-preview-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
-        let path=dir.join("test.gif");let mut stream=crate::recorder::GifStream::new(Vec::new(),4,3).unwrap();stream.push(vec![0;12],0).unwrap();fs::write(&path,stream.finish(100).unwrap()).unwrap();
+        let path=dir.join("test.gif");let mut stream=crate::recorder::GifStream::new(Vec::new(),4,3).unwrap();stream.push(crate::palette::quantize_bgra(&[0;48],4,3,false).unwrap(),0).unwrap();fs::write(&path,stream.finish(100).unwrap()).unwrap();
         let mut store=HistoryStore::load(dir.join("data.json"),&dir.join("missing"));store.add(&path,100).unwrap();let id=store.entries[0].id.clone();
         assert!(store.preview("unknown").is_err());let preview=store.preview(&id).unwrap();assert_eq!((preview.width,preview.height),(4,3));
         fs::write(&path,b"invalid").unwrap();assert!(store.preview(&id).is_err());fs::remove_file(&path).unwrap();assert!(store.preview(&id).is_err());fs::remove_dir_all(dir).unwrap();

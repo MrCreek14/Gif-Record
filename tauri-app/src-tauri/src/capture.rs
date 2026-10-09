@@ -5,14 +5,12 @@ use crate::model::{Region,OutputSize};
 use std::ffi::c_void;
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GdiFlush, ReleaseDC,
-    SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BI_RGB,
+    SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BitBlt, BITMAPINFO, BI_RGB,
     DIB_RGB_COLORS, HALFTONE, SRCCOPY,
     SaveDC,RestoreDC,IntersectClipRect,GetObjectW,BITMAP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics,GetCursorInfo,GetIconInfo,DrawIconEx,CURSORINFO,ICONINFO,CURSOR_SHOWING,DI_NORMAL};
 
-/// Longest output edge. Regions larger than this are downscaled proportionally.
-const MAX_DIM: u32 = 960;
 // Virtual-screen metrics (SM_*VIRTUALSCREEN).
 const SM_XVIRTUALSCREEN: i32 = 76;
 const SM_YVIRTUALSCREEN: i32 = 77;
@@ -41,24 +39,23 @@ pub struct ScreenCapture {
     record_cursor: bool,
 }
 
-/// Scale so the longest edge is at most `MAX_DIM`, preserving aspect ratio.
-/// Regions already smaller than the cap keep their native size.
-fn scaled(w: u32, h: u32) -> (u32, u32) {
+/// A zero limit preserves native pixels; an explicit limit only downsizes.
+fn scaled(w: u32, h: u32, max_dimension:u32) -> (u32, u32) {
     let w = w.max(1);
     let h = h.max(1);
     let longest = w.max(h);
-    if longest <= MAX_DIM {
+    if max_dimension == 0 || longest <= max_dimension {
         return (w, h);
     }
     if w >= h {
-        let nh = ((h as u64 * MAX_DIM as u64) / w as u64).max(1) as u32;
-        (MAX_DIM, nh)
+        let nh = ((h as u64 * max_dimension as u64) / w as u64).max(1) as u32;
+        (max_dimension, nh)
     } else {
-        let nw = ((w as u64 * MAX_DIM as u64) / h as u64).max(1) as u32;
-        (nw, MAX_DIM)
+        let nw = ((w as u64 * max_dimension as u64) / h as u64).max(1) as u32;
+        (nw, max_dimension)
     }
 }
-pub fn output_size(r:Region)->OutputSize{let (width,height)=scaled(r.width,r.height);OutputSize{width,height}}
+pub fn output_size(r:Region,max_dimension:u32)->OutputSize{let (width,height)=scaled(r.width,r.height,max_dimension);OutputSize{width,height}}
 fn fit_rect(w:u32,h:u32,ow:u32,oh:u32)->(i32,i32,i32,i32){
     let scale=(ow as f64/w.max(1) as f64).min(oh as f64/h.max(1) as f64);
     let width=(w as f64*scale).round().max(1.0) as i32;let height=(h as f64*scale).round().max(1.0) as i32;
@@ -71,7 +68,7 @@ fn cursor_rect(region:Region,output:(u32,u32),position:(i32,i32),hotspot:(u32,u3
 
 impl ScreenCapture {
     pub fn new(region: Region) -> Result<Self, String> {
-        Self::new_with_output(region,output_size(region),false)
+        Self::new_with_output(region,output_size(region,0),false)
     }
     pub fn new_with_output(region:Region,output:OutputSize,record_cursor:bool)->Result<Self,String>{unsafe{create(region,output,record_cursor)}}
     pub fn set_region(&mut self,region:Region)->Result<(),String>{if !region.valid(){return Err("窗口范围无效".into());}self.src_x=region.x;self.src_y=region.y;self.src_w=region.width as i32;self.src_h=region.height as i32;Ok(())}
@@ -80,7 +77,9 @@ impl ScreenCapture {
         unsafe {
             std::ptr::write_bytes(self.bits,0,self.width as usize*self.height as usize*4);
             let (x,y,w,h)=fit_rect(self.src_w as u32,self.src_h as u32,self.width,self.height);
-            let ok = StretchBlt(
+            let ok = if w == self.src_w && h == self.src_h {
+                BitBlt(self.mem_dc,x,y,w,h,self.screen_dc,self.src_x,self.src_y,SRCCOPY)
+            } else { StretchBlt(
                 self.mem_dc,
                 x,
                 y,
@@ -92,9 +91,9 @@ impl ScreenCapture {
                 self.src_w,
                 self.src_h,
                 SRCCOPY,
-            );
+            ) };
             if ok == 0 {
-                return Err("capture: StretchBlt failed".to_string());
+                return Err("capture: screen copy failed".to_string());
             }
             if self.record_cursor {self.draw_cursor((x,y,w,h));}
             GdiFlush();
@@ -254,14 +253,18 @@ mod tests {
 
     #[test]
     fn scaling_caps_longest_edge() {
-        assert_eq!(scaled(1920, 1080), (960, 540));
-        assert_eq!(scaled(1080, 1920), (540, 960));
-        assert_eq!(scaled(540, 1920), (270, 960));
+        assert_eq!(scaled(1920, 1080, 960), (960, 540));
+        assert_eq!(scaled(1080, 1920, 960), (540, 960));
+        assert_eq!(scaled(540, 1920, 960), (270, 960));
+        assert_eq!(scaled(3840,2160,1920),(1920,1080));
+        assert_eq!(scaled(3840,2160,1280),(1280,720));
     }
 
     #[test]
     fn scaling_keeps_small_regions() {
-        assert_eq!(scaled(320, 240), (320, 240));
-        assert_eq!(scaled(960, 540), (960, 540));
+        assert_eq!(scaled(320, 240, 960), (320, 240));
+        assert_eq!(scaled(960, 540, 960), (960, 540));
+        assert_eq!(scaled(1920,1080,0),(1920,1080));
+        assert_eq!(scaled(3840,2160,0),(3840,2160));
     }
 }

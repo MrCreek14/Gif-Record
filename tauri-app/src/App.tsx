@@ -112,9 +112,9 @@ export default function App() {
         onOpenDirectory={() => guarded(() => bridge.openOutputDir(), "打开目录失败")} />
     </> : <div className="grid flex-1 place-items-center text-sm text-slate-500">{notice ?? "正在载入工作台…"}</div>}
     {feedback && <div role="status" className="fixed bottom-20 left-1/2 z-[90] -translate-x-1/2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm text-slate-700 shadow-sm">{feedback}</div>}
-    {preview && <RecordingPreview
+    <RecordingPreview
       entry={preview}
       bridge={bridge}
-      onClose={closePreview} />}
+      onClose={closePreview} />
   </div>;
 }

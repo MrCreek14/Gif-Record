@@ -48,6 +48,7 @@ if ($DesktopSmoke) {
         if ($check.ExitCode -ne 0) { throw "Desktop exit $($check.ExitCode)" }
         $report = Get-Content -LiteralPath (Join-Path $output 'ipc-check.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         if (!$report.ok) { throw $report.error }
+        if ($report.bottomControls.Count -ne 2) { throw 'Missing bottom controls regression checks' }
         $required = @('sourceCatalog','windowMovement','fixedCanvas','minimizePaused','restoreManual','closedSaved','fullscreenCancelable','fullscreenOverlayHidden','optionsLocked','repeatSources','shortcutSources','nativePreview','previewRestricted','fps24','fps30','optimizeColors')
         foreach ($flag in $required) {
             if ($report.corporate.$flag -ne $true) { throw "Missing check $flag" }

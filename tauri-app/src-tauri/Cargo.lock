@@ -1753,6 +1753,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "color_quant",
  "gif",
  "image",
  "serde",

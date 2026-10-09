@@ -8,7 +8,6 @@ use crate::capture::CapturedFrame;
 use crate::model::{Region,CaptureTarget,RecordingOptions,OutputSize};
 use crate::capture_targets::{resolve_target,TargetState};
 use crate::palette;
-use std::borrow::Cow;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -256,7 +255,8 @@ impl Recorder {
             st.accumulated = Duration::ZERO;
             st.run_since = Some(Instant::now());
             st.region = Some(region);
-            st.output_size=Some(crate::capture::output_size(region));
+            let limit=match &source{Source::Screen(_,_,options)=>options.max_dimension,#[cfg(test)] Source::Fake(_)=>0};
+            st.output_size=Some(crate::capture::output_size(region,limit));
             st.target=match &source{Source::Screen(_,target,_)=>target.clone(),#[cfg(test)] Source::Fake(_)=>CaptureTarget::Region};
             st.warning=None;
             self.inner.workers.store(2,Ordering::Release);
@@ -330,7 +330,7 @@ fn run_capture(inner: Arc<Inner>, tx: SyncSender<FrameMsg>, period: Duration, mu
     // GDI objects are created and dropped on this thread only.
     let mut screen: Option<ScreenCapture> = None;
     let mut next = Instant::now();
-    let output=match &source{Source::Screen(region,_,_)=>Some(crate::capture::output_size(*region)),#[cfg(test)] Source::Fake(_)=>None};
+    let output=match &source{Source::Screen(region,_,options)=>Some(crate::capture::output_size(*region,options.max_dimension)),#[cfg(test)] Source::Fake(_)=>None};
 
     loop {
         let target=match &source{Source::Screen(_,target,_)=>Some(target),#[cfg(test)] Source::Fake(_)=>None};
@@ -434,6 +434,7 @@ fn run_encoder(inner: Arc<Inner>, rx: Receiver<FrameMsg>, output_dir: PathBuf,op
 
     let mut writer = Some(BufWriter::new(file));
     let mut stream: Option<GifStream<BufWriter<std::fs::File>>> = None;
+    let mut quantizer = palette::RecordingQuantizer::default();
 
     for msg in rx.iter() {
         if inner.state.lock().unwrap().phase == Phase::Error {
@@ -450,8 +451,8 @@ fn run_encoder(inner: Arc<Inner>, rx: Receiver<FrameMsg>, output_dir: PathBuf,op
                 }
             }
         }
-        let indices = if optimize_colors{palette::map_bgra_dithered(&msg.bgra,msg.width,msg.height)}else{palette::map_bgra_to_indices(&msg.bgra)};
-        let res = stream.as_mut().unwrap().push(indices, msg.ts_ms);
+        let res = quantizer.quantize(msg.bgra,msg.width,msg.height,optimize_colors)
+            .and_then(|frame|stream.as_mut().unwrap().push(frame,msg.ts_ms));
         if let Err(e) = res {
             set_error(&inner, e);
             remove_temp(&temp_path);
@@ -572,18 +573,18 @@ fn move_new(source:&Path,target:&Path)->std::io::Result<()> {
     Ok(())
 }
 
-/// Streaming GIF writer: fixed global palette, delays derived from frame
+/// Streaming GIF writer: adaptive local palettes, delays derived from frame
 /// timestamps, infinite loop.
 pub(crate) struct GifStream<W: Write> {
     encoder: gif::Encoder<W>,
-    prev: Option<(Vec<u8>, u64)>,
+    prev: Option<(gif::Frame<'static>, u64)>,
     width: u16,
     height: u16,
 }
 
 impl<W: Write> GifStream<W> {
     pub(crate) fn new(w: W, width: u16, height: u16) -> Result<Self, String> {
-        let mut encoder = gif::Encoder::new(w, width, height, palette::palette_flat())
+        let mut encoder = gif::Encoder::new(w, width, height, &[])
             .map_err(|e| format!("gif encoder: {e}"))?;
         encoder
             .set_repeat(gif::Repeat::Infinite)
@@ -597,13 +598,20 @@ impl<W: Write> GifStream<W> {
     }
 
     /// Queue a frame; the previous one is written once its delay is known.
-    pub(crate) fn push(&mut self, indices: Vec<u8>, ts_ms: u64) -> Result<(), String> {
+    pub(crate) fn push(&mut self, frame: gif::Frame<'static>, ts_ms: u64) -> Result<(), String> {
         let first = self.prev.is_none();
+        if frame.width == 0 || frame.height == 0
+            || u32::from(frame.left) + u32::from(frame.width) > u32::from(self.width)
+            || u32::from(frame.top) + u32::from(frame.height) > u32::from(self.height)
+            || (first && (frame.left != 0 || frame.top != 0 || frame.width != self.width
+                || frame.height != self.height || frame.transparent.is_some())) {
+            return Err("GIF 帧尺寸与画布不一致".into());
+        }
         if let Some((prev, prev_ts)) = self.prev.take() {
             let diff = ((ts_ms + 5) / 10).saturating_sub((prev_ts + 5) / 10);
             self.write(prev, diff)?;
         }
-        self.prev = Some((indices, if first { 0 } else { ts_ms }));
+        self.prev = Some((frame, if first { 0 } else { ts_ms }));
         Ok(())
     }
 
@@ -618,16 +626,8 @@ impl<W: Write> GifStream<W> {
             .map_err(|e| format!("gif trailer: {e}"))
     }
 
-    fn write(&mut self, buffer: Vec<u8>, ticks: u64) -> Result<(), String> {
-        let delay = ticks.clamp(MIN_GIF_DELAY as u64, MAX_GIF_DELAY as u64) as u16;
-        let frame = gif::Frame {
-            delay,
-            dispose: gif::DisposalMethod::Keep,
-            buffer: Cow::Owned(buffer),
-            width: self.width,
-            height: self.height,
-            ..Default::default()
-        };
+    fn write(&mut self, mut frame: gif::Frame<'static>, ticks: u64) -> Result<(), String> {
+        frame.delay = ticks.clamp(MIN_GIF_DELAY as u64, MAX_GIF_DELAY as u64) as u16;
         self.encoder
             .write_frame(&frame)
             .map_err(|e| format!("gif frame: {e}"))
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn fractional_frame_rate_preserves_duration() {
         let mut stream=GifStream::new(Vec::new(),4,4).unwrap();
-        for index in 0..32 {stream.push(vec![index as u8;16],index*66).unwrap();}
+        for index in 0..32 {stream.push(palette::quantize_bgra(&vec![index as u8;64],4,4,false).unwrap(),index*66).unwrap();}
         let bytes=stream.finish(2112).unwrap();
         let mut reader=gif::DecodeOptions::new().read_info(&bytes[..]).unwrap();
         let mut duration=0u64;while let Some(frame)=reader.read_next_frame().unwrap(){duration+=u64::from(frame.delay)*10;}
@@ -757,8 +757,8 @@ mod tests {
     #[test]
     fn gif_stream_delays_and_loop() {
         let mut s = GifStream::new(Vec::new(), 4, 4).unwrap();
-        s.push(vec![0u8; 16], 0).unwrap();
-        s.push(vec![1u8; 16], 100).unwrap();
+        s.push(palette::quantize_bgra(&[0;64],4,4,false).unwrap(), 0).unwrap();
+        s.push(palette::quantize_bgra(&[255;64],4,4,false).unwrap(), 100).unwrap();
         let bytes = s.finish(250).unwrap();
         // Infinite loop writes the NETSCAPE2.0 application extension.
         assert!(bytes.windows(11).any(|w| w == b"NETSCAPE2.0"));
@@ -771,6 +771,80 @@ mod tests {
             delays.push(f.delay);
         }
         assert_eq!(delays, vec![10, 15]);
+    }
+
+    #[test]
+    fn local_palettes_replace_pixels_without_blending() {
+        let mut stream = GifStream::new(Vec::new(), 4, 4).unwrap();
+        let colors = [[59,66,80], [210,183,168], [143,165,181]];
+        for (i, rgb) in colors.iter().enumerate() {
+            let bgra = [rgb[2],rgb[1],rgb[0],0].repeat(16);
+            stream.push(palette::quantize_bgra(&bgra,4,4,false).unwrap(),i as u64 * 100).unwrap();
+        }
+        let bytes = stream.finish(300).unwrap();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut reader = options.read_info(&bytes[..]).unwrap();
+        for rgb in colors {
+            let frame = reader.read_next_frame().unwrap().unwrap();
+            assert_eq!(frame.delay,10);
+            assert_eq!(frame.transparent,None);
+            for p in frame.buffer.chunks_exact(4) {
+                assert_eq!(p,[rgb[0],rgb[1],rgb[2],255]);
+            }
+        }
+        assert!(reader.read_next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn gif_stream_rejects_different_canvas_sizes() {
+        let mut stream = GifStream::new(Vec::new(),4,4).unwrap();
+        let frame = palette::quantize_bgra(&[0;48],4,3,false).unwrap();
+        assert!(stream.push(frame,0).is_err());
+    }
+
+    #[test]
+    fn delta_frames_decode_with_correct_pixels_delays_and_loop_reset() {
+        let mut quantizer = palette::RecordingQuantizer::default();
+        let mut stream = GifStream::new(Vec::new(), 16, 16).unwrap();
+        let base = [80, 66, 59, 0].repeat(256);
+        let mut changed = base.clone();
+        for i in [2 * 16 + 3, 12 * 16 + 13] {
+            changed[i * 4..i * 4 + 4].copy_from_slice(&[55, 35, 235, 0]);
+        }
+        let sources = [base.clone(), changed.clone(), changed, base];
+        for (i, source) in sources.iter().enumerate() {
+            stream.push(quantizer.quantize(source.clone(), 16, 16, false).unwrap(), i as u64 * 70).unwrap();
+        }
+        let mut outside = quantizer.quantize(sources[0].clone(), 16, 16, false).unwrap();
+        outside.left = 16;
+        assert!(stream.push(outside, 280).is_err());
+        let bytes = stream.finish(280).unwrap();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut reader = options.read_info(&bytes[..]).unwrap();
+        let mut canvas = vec![[0u8; 4]; 256];
+        for (i, source) in sources.iter().enumerate() {
+            let frame = reader.read_next_frame().unwrap().unwrap();
+            assert_eq!(frame.delay, 7);
+            assert_eq!(frame.dispose, gif::DisposalMethod::Keep);
+            if i == 0 { assert_eq!((frame.width, frame.height, frame.transparent), (16, 16, None)); }
+            if i == 1 { assert!(frame.transparent.is_some()); assert_eq!((frame.left, frame.top), (3, 2)); }
+            if i == 2 { assert_eq!((frame.width, frame.height), (1, 1)); }
+            for y in 0..frame.height as usize {
+                for x in 0..frame.width as usize {
+                    let offset = (y * frame.width as usize + x) * 4;
+                    let p = &frame.buffer[offset..offset + 4];
+                    if p[3] != 0 { canvas[(frame.top as usize + y) * 16 + frame.left as usize + x].copy_from_slice(p); }
+                }
+            }
+            for (actual, p) in canvas.iter().zip(source.chunks_exact(4)) {
+                assert_eq!(*actual, [p[2], p[1], p[0], 255]);
+            }
+        }
+        assert!(reader.read_next_frame().unwrap().is_none());
+        // The first frame is opaque and covers the canvas on every loop.
+        assert_eq!(canvas, vec![[59, 66, 80, 255]; 256]);
     }
 
     #[test]

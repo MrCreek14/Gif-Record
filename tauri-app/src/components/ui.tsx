@@ -56,8 +56,8 @@ const STATUS_META: Record<AppStatus, { label: string; pill: string; dot: string 
   saving: { label: "保存中", pill: "border-blue-200 bg-blue-50 text-blue-700", dot: "bg-blue-500" },
   done: {
     label: "已完成",
-    pill: "border-emerald-200 bg-emerald-50 text-emerald-700",
-    dot: "bg-emerald-500",
+    pill: "border-slate-200 bg-slate-100 text-slate-700",
+    dot: "bg-slate-500",
   },
   error: { label: "出错", pill: "border-red-200 bg-red-50 text-red-700", dot: "bg-red-500" },
 };

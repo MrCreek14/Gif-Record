@@ -9,10 +9,14 @@ impl Region {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all="camelCase",default)]
-pub struct RecordingOptions { pub fps:u32, pub record_cursor:bool, pub optimize_colors:bool }
-impl Default for RecordingOptions { fn default()->Self{Self{fps:10,record_cursor:true,optimize_colors:false}} }
+pub struct RecordingOptions { pub fps:u32, pub record_cursor:bool, pub optimize_colors:bool, pub max_dimension:u32 }
+impl Default for RecordingOptions { fn default()->Self{Self{fps:10,record_cursor:true,optimize_colors:false,max_dimension:0}} }
 impl RecordingOptions {
-    pub fn validate(self)->Result<(),String>{if [5,10,15,20,24,30].contains(&self.fps){Ok(())}else{Err("不支持此帧率".into())}}
+    pub fn validate(self)->Result<(),String>{
+        if ![5,10,15,20,24,30].contains(&self.fps){return Err("不支持此帧率".into());}
+        if ![0,960,1280,1920].contains(&self.max_dimension){return Err("不支持此输出尺寸".into());}
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize,Default)]
@@ -64,6 +68,11 @@ mod tests {
     fn options_defaults_and_legacy_fps() {
         let options:RecordingOptions=serde_json::from_str("{}").unwrap();
         assert_eq!(options.fps,10);assert!(options.record_cursor);assert!(!options.optimize_colors);
+        assert_eq!(options.max_dimension,0);
+        let legacy:RecordingOptions=serde_json::from_str(r#"{"fps":15,"recordCursor":false,"optimizeColors":true}"#).unwrap();
+        assert_eq!(legacy.max_dimension,0);assert!(legacy.optimize_colors);
+        for max_dimension in [0,960,1280,1920] {assert!(RecordingOptions{max_dimension,..options}.validate().is_ok());}
+        assert!(RecordingOptions{max_dimension:1000,..options}.validate().is_err());
         for fps in [5,10,15,20,24,30] {assert!(RecordingOptions{fps,..options}.validate().is_ok());}
         assert!(RecordingOptions{fps:7,..options}.validate().is_err());
     }
