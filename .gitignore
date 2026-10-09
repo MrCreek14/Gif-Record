@@ -4,6 +4,7 @@ tauri-app/node_modules/
 # 构建产物
 tauri-app/src-tauri/target/
 tauri-app/dist/
+dist-tauri/
 dist/
 
 # 不上传
