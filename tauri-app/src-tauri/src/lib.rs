@@ -8,6 +8,8 @@ pub mod capture;
 pub mod palette;
 pub mod recorder;
 pub mod benchmark;
+mod trim;
+mod trim_thumbnails;
 
 use std::{path::{Path,PathBuf}, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, time::Duration};
 use tauri::{Emitter,Manager,State,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,PhysicalSize};
@@ -17,7 +19,7 @@ use recorder::Recorder;
 use history::HistoryStore;
 
 struct Settings { control_warning:Option<String>, target:CaptureTarget, options:RecordingOptions, options_store:PathBuf, region:Option<Region>, last_region:Option<Region>, region_store:PathBuf, output:PathBuf, fps:u32, history:HistoryStore, warning:Option<String>, selecting:bool, pending:bool, moving:bool, countdown:Option<u32>, cancelled:bool }
-struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, controls_relayout:AtomicBool, check_dir:Option<PathBuf> }
+struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, controls_relayout:AtomicBool, check_dir:Option<PathBuf>, trim_jobs:trim_thumbnails::ThumbnailJobs }
 type Shared = Arc<DesktopState>;
 impl DesktopState {
     fn reserve_start(&self)->Result<(),String>{
@@ -279,6 +281,54 @@ fn request_exit(app:&tauri::AppHandle){
     tauri::async_runtime::spawn_blocking(move||platform::recycle(&path)).await.map_err(|e|e.to_string())??;
     state.settings.lock().unwrap().history.remove(&id)?;publish(&app);Ok(())
 }
+#[tauri::command] async fn get_trim_session(id:String,app:tauri::AppHandle)->Result<trim::TrimSession,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<Shared>();
+        let (path,name)={let settings=state.settings.lock().unwrap();let path=settings.history.resolve(&id)?;let name=settings.history.entries.iter().find(|e|e.id==id).map(|e|e.name.clone()).unwrap_or_else(||path.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_default());(path,name)};
+        let bytes=std::fs::read(&path).map_err(|_|"文件已不存在或无法读取".to_string())?;
+        trim::session_from_bytes(&id,&name,&bytes)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command] async fn preview_trim(id:String,keep:Vec<u32>,app:tauri::AppHandle)->Result<trim::TrimPreview,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let path=app.state::<Shared>().settings.lock().unwrap().history.resolve(&id)?;
+        let bytes=std::fs::read(&path).map_err(|_|"文件已不存在或无法读取".to_string())?;
+        trim::preview_from_bytes(&bytes,&keep)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command] fn start_trim_thumbnails(id:String,indices:Vec<u32>,job_id:String,on_batch:tauri::ipc::Channel<trim_thumbnails::TrimEvent>,app:tauri::AppHandle)->Result<(),String>{
+    let state=app.state::<Shared>().inner().clone();
+    let path=state.settings.lock().unwrap().history.resolve(&id)?;
+    let cancelled=state.trim_jobs.start(job_id.clone());
+    tauri::async_runtime::spawn_blocking(move||{
+        let result=(||{
+            let bytes=std::fs::read(path).map_err(|_|"文件已不存在或无法读取".to_string())?;
+            trim_thumbnails::stream_thumbnails(&bytes,&indices,&cancelled,|batch|on_batch.send(trim_thumbnails::TrimEvent::Batch(batch)).map_err(|e|e.to_string()))
+        })();
+        if !cancelled.load(Ordering::Relaxed){if let Err(error)=result{let _=on_batch.send(trim_thumbnails::TrimEvent::Failed{error});}}
+        state.trim_jobs.cancel(&job_id);
+    });
+    Ok(())
+}
+#[tauri::command] fn cancel_trim_thumbnails(job_id:String,state:State<Shared>){state.trim_jobs.cancel(&job_id);}
+#[tauri::command] async fn save_trim(id:String,keep:Vec<u32>,name:Option<String>,app:tauri::AppHandle)->Result<model::HistoryEntry,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<Shared>();
+        let (path,stem,dir)={let settings=state.settings.lock().unwrap();let path=settings.history.resolve(&id)?;let fallback=path.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_default();let stem=trim::resolve_stem(name.as_deref(),&fallback);let dir=path.parent().map(|p|p.to_path_buf()).unwrap_or_else(||settings.output.clone());(path,stem,dir)};
+        let bytes=std::fs::read(&path).map_err(|_|"文件已不存在或无法读取".to_string())?;
+        let (out,duration)=trim::export_from_bytes(&bytes,&keep,&dir,&stem)?;
+        let entry={let mut settings=state.settings.lock().unwrap();settings.history.add(&out,duration)?;settings.history.entries.first().cloned().ok_or("保存后未找到记录")?};
+        publish(&app);
+        Ok(entry)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command] async fn get_trim_frame(id:String,index:u32,app:tauri::AppHandle)->Result<String,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let path=app.state::<Shared>().settings.lock().unwrap().history.resolve(&id)?;
+        let bytes=std::fs::read(&path).map_err(|_|"文件已不存在或无法读取".to_string())?;
+        trim::frame_png(&bytes,index as usize)
+    }).await.map_err(|e|e.to_string())?
+}
 
 #[tauri::command] fn ui_check_artifact(path:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;let source=std::fs::canonicalize(path).map_err(|e|e.to_string())?;let root=std::fs::canonicalize(dir).map_err(|e|e.to_string())?;if !source.starts_with(root){return Err("验证文件不在测试目录".into());}std::fs::copy(source,dir.join("ipc-smoke.gif")).map_err(|e|e.to_string())?;Ok(())}
 #[tauri::command] fn ui_check_windows(app:tauri::AppHandle)->Result<serde_json::Value,String>{
@@ -327,7 +377,7 @@ pub fn run(){
     let mut context=tauri::generate_context!();
     if std::env::args().nth(1).is_some_and(|v|v=="--ui-check"){context.config_mut().app.windows[0].url=WebviewUrl::App("index.html?ui-check=true".into());}
     let app=tauri::Builder::default().plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
+        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,get_trim_session,get_trim_frame,start_trim_thumbnails,cancel_trim_thumbnails,preview_trim,save_trim,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
         .setup(|app|{
             let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();
             let legacy=if parent.file_name().is_some_and(|v|v=="dist-tauri"){parent.parent().unwrap().join("dist")}else{PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist")};
@@ -340,7 +390,7 @@ pub fn run(){
             let options=std::fs::read_to_string(&options_store).ok().and_then(|text|serde_json::from_str::<RecordingOptions>(&text).ok()).filter(|options|options.validate().is_ok()).unwrap_or_default();
             let output=check_dir.as_ref().map(|v|v.join("recordings")).unwrap_or_else(||legacy.join("Recordings"));
             let import=if check_dir.is_some(){legacy.join("no-import")}else{legacy.clone()};
-            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone()});
+            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone(),trim_jobs:trim_thumbnails::ThumbnailJobs::default()});
             app.manage(state.clone());
             if let Some(dir)=&check_dir{if let Some(main)=app.get_webview_window("main"){std::fs::write(dir.join("boot-url.txt"),main.url()?.as_str())?;}}
             use tauri::{menu::MenuBuilder,tray::TrayIconBuilder};
@@ -398,7 +448,7 @@ mod tests {
             options_store:root.join("options.json"),region:None,last_region:None,region_store:root.join("region.json"),
             output:root.clone(),fps:10,history:HistoryStore::load(root.join("history.json"),&root),
             warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false,
-        }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:None})
+        }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:None,trim_jobs:trim_thumbnails::ThumbnailJobs::default()})
     }
     #[test]
     fn countdown_reservation_obeys_lifecycle(){

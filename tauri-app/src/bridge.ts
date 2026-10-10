@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOptions, CaptureTarget, CaptureSources, RecordingPreview } from "./types";
+import type { AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOptions, CaptureTarget, CaptureSources, RecordingPreview, TrimSession, TrimPreview, TrimBatch } from "./types";
 
 /**
  * 桌面接口
@@ -13,6 +13,11 @@ export interface Bridge {
   setCaptureTarget(target: CaptureTarget): Promise<void>;
   setRecordingOptions(options: RecordingOptions): Promise<void>;
   getRecordingPreview(id: string): Promise<RecordingPreview>;
+  getTrimSession(id: string): Promise<TrimSession>;
+  loadTrimThumbnails(id: string, indices: number[], onBatch: (batch: TrimBatch) => void, onError: (message: string) => void): Promise<() => void>;
+  getTrimFrame(id: string, index: number): Promise<string>;
+  previewTrim(id: string, keep: number[]): Promise<TrimPreview>;
+  saveTrim(id: string, keep: number[], name?: string): Promise<HistoryEntry>;
   copyRecordingPath(id: string): Promise<void>;
   openOutputDir(): Promise<void>;
   getSelectionContext(): Promise<SelectionContext>;
@@ -101,6 +106,20 @@ function createTauriBridge(): Bridge {
     openMoveRegion: () => invoke<void>("open_move_region"),
     moveRecordingRegion: (region) => invoke<void>("move_recording_region", { region }),
     getHistoryThumbnail: (id) => invoke<string | null>("get_history_thumbnail", { id }),
+    getTrimSession: (id) => invoke<TrimSession>("get_trim_session", { id }),
+    async loadTrimThumbnails(id, indices, onBatch, onError) {
+      const jobId = crypto.randomUUID();
+      const channel = new Channel<TrimBatch | { error: string }>();
+      channel.onmessage = (event) => { if ("error" in event) onError(event.error); else onBatch(event); };
+      await invoke<void>("start_trim_thumbnails", { id, indices, jobId, onBatch: channel });
+      return () => {
+        channel.onmessage = () => {};
+        void invoke<void>("cancel_trim_thumbnails", { jobId }).catch(() => {});
+      };
+    },
+    getTrimFrame: (id, index) => invoke<string>("get_trim_frame", { id, index }),
+    previewTrim: (id, keep) => invoke<TrimPreview>("preview_trim", { id, keep }),
+    saveTrim: (id, keep, name) => invoke<HistoryEntry>("save_trim", { id, keep, name: name ?? null }),
     async dismissSelf() {
       await getCurrentWindow().hide();
     },
@@ -272,6 +291,42 @@ function createMockBridge(preview: string | null): Bridge {
       const entry = state.history.find(item => item.id === id);
       if (!entry) throw new Error("录制记录已不存在");
       return { path: "/preview.gif", name: entry.name, width: 640, height: 360, bytes: entry.bytes, durationMs: entry.durationMs };
+    },
+    async getTrimSession(id) {
+      const tileWidth = 64, tileHeight = 36, frameCount = 24;
+      return { id, name: "示例剪辑.gif", width: 640, height: 360, frameCount,
+        frames: Array.from({ length: frameCount }, (_, i) => ({ index: i, delayCs: 10, timeMs: i * 100 })),
+        firstFrame: await this.getTrimFrame("preview", 0), tileWidth, tileHeight } satisfies TrimSession;
+    },
+    async loadTrimThumbnails(_id, indices, onBatch) {
+      const tileWidth = 64, tileHeight = 36, cols = Math.min(8, indices.length), frameCount = indices.length;
+      const canvas = document.createElement("canvas");
+      canvas.width = tileWidth * cols;
+      canvas.height = tileHeight * Math.ceil(frameCount / cols);
+      const ctx = canvas.getContext("2d")!;
+      for (let i = 0; i < frameCount; i++) {
+        ctx.fillStyle = `hsl(${(indices[i]! * 15) % 360} 60% 55%)`;
+        ctx.fillRect((i % cols) * tileWidth, Math.floor(i / cols) * tileHeight, tileWidth - 1, tileHeight - 1);
+      }
+      const timer = window.setTimeout(() => onBatch({ indices, cols, dataUrl: canvas.toDataURL("image/png") }), 100);
+      return () => window.clearTimeout(timer);
+    },
+    async getTrimFrame(_id, index) {
+      const tile = document.createElement("canvas");
+      tile.width = 640; tile.height = 360;
+      const ctx = tile.getContext("2d")!;
+      ctx.fillStyle = `hsl(${(index * 15) % 360} 60% 55%)`;
+      ctx.fillRect(0, 0, 640, 360);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 40px sans-serif";
+      ctx.fillText(`第 ${index + 1} 帧`, 40, 190);
+      return tile.toDataURL("image/png");
+    },
+    async previewTrim(_id, keep) {
+      return { dataUrl: "/preview.gif", width: 640, height: 360, durationMs: keep.length * 100, bytes: keep.length * 1024 } satisfies TrimPreview;
+    },
+    async saveTrim() {
+      return { id: "preview", path: "/preview.gif", name: "示例剪辑-剪辑.gif", createdAt: new Date().toISOString(), bytes: 4096, durationMs: 1200, thumbnail: null } satisfies HistoryEntry;
     },
     async copyRecordingPath(id) { const entry = state.history.find(item => item.id === id); if (!entry) throw new Error("记录已不存在"); await navigator.clipboard.writeText(entry.path); },
     async openOutputDir() { throw new Error("浏览器预览无法打开本地目录，请在桌面程序使用"); },

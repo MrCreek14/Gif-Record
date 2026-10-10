@@ -66,6 +66,18 @@ export interface AppSnapshot {
   countdown: number | null;
 }
 
+/** 剪辑帧 */
+export interface TrimFrame { index: number; delayCs: number; timeMs: number }
+export interface TrimSession {
+  id: string; name: string; width: number; height: number; frameCount: number;
+  frames: TrimFrame[]; firstFrame: string;
+  tileWidth: number; tileHeight: number;
+}
+export interface TrimBatch { indices: number[]; cols: number; dataUrl: string }
+export interface TrimTile { url: string; x: number; y: number }
+export interface TrimGroup { start: number; end: number; startMs: number; endMs: number }
+export interface TrimPreview { dataUrl: string; width: number; height: number; durationMs: number; bytes: number }
+
 /**
  * 选区上下文
  */

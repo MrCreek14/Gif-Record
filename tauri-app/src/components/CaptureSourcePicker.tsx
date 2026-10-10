@@ -48,6 +48,6 @@ export function CaptureSourcePicker({ target, sources, busy, mode, onModeChange,
         <ArrowsClockwise size={16} />
       </button>
     </div>}
-    {mode === "window" && <p className="mt-2 text-xs leading-5 text-slate-500">{sources.windows.length ? "录制可见屏幕内容，其他窗口遮挡会影响画面。" : "暂无可录制窗口。请打开应用后刷新列表。"}</p>}
+    {mode === "window" && !sources.windows.length && <p className="mt-2 text-xs leading-5 text-slate-500">暂无可录制窗口。请打开应用后刷新列表。</p>}
   </div>;
 }

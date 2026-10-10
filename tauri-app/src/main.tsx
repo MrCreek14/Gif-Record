@@ -8,6 +8,9 @@ import "./styles.css";
 
 const params = new URLSearchParams(window.location.search);
 const surface = params.get("window");
+
+// 全局禁用浏览器默认右键菜单
+window.addEventListener("contextmenu", (event) => event.preventDefault());
 if (params.has("ui-check") && "__TAURI_INTERNALS__" in window) {
   void import("./uiCheck").then(({ runUiCheck }) => runUiCheck());
 }

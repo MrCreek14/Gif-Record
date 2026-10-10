@@ -118,7 +118,7 @@ export function TitleBar({ snapshot, isPreview }: { snapshot: AppSnapshot | null
             onMouseDown={(event) => {
               if (event.button === 0) void getCurrentWindow().startResizeDragging(area.direction);
             }}
-            className={cx("fixed z-50", area.className)}
+            className={cx("fixed z-[100]", area.className)}
             style={{ cursor: area.cursor }}
           />
         ))}

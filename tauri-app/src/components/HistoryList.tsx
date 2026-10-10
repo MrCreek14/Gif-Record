@@ -4,7 +4,7 @@ import type { HistoryEntry } from "../types";
 import { PAGE_SIZE, pageSlice } from "../paging";
 import { baseName, formatBytes, formatDateTime, formatDuration } from "../format";
 import { IconButton } from "./ui";
-import { HistoryActionsMenu } from "./HistoryActionsMenu";
+import { HistoryActionsMenu, type HistoryMenuHandle } from "./HistoryActionsMenu";
 
 export function HistoryList({
   entries,
@@ -16,6 +16,7 @@ export function HistoryList({
   onDelete,
   onThumbnail,
   onRename,
+  onTrim,
 }: {
   entries: HistoryEntry[];
   onOpen: (id: string) => Promise<void>;
@@ -26,12 +27,14 @@ export function HistoryList({
   onDelete: (id: string) => Promise<void>;
   onThumbnail: (id: string) => Promise<string | null>;
   onRename: (id: string, name: string) => Promise<void>;
+  onTrim: (entry: HistoryEntry) => void;
 }) {
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [thumbs, setThumbs] = useState<Record<string, string | null>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const requested = useRef(new Set<string>());
+  const menuRefs = useRef(new Map<string, HistoryMenuHandle>());
   const page = useMemo(() => pageSlice(entries, visible), [entries, visible]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -82,7 +85,7 @@ export function HistoryList({
         {page.items.map((entry) => {
           const source = entry.thumbnail ?? thumbs[entry.id] ?? null;
           return (
-            <li key={entry.id} className="history-row mb-2.5 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
+            <li key={entry.id} className="history-row mb-2.5 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3" onContextMenu={(event) => { event.preventDefault(); menuRefs.current.get(entry.id)?.openAt(event.clientX, event.clientY); }}>
               <button
                 type="button"
                 onClick={() => onPreview(entry)}
@@ -136,7 +139,17 @@ export function HistoryList({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                <HistoryActionsMenu entry={entry} busy={busy} onRename={async () => startEdit(entry)} onCopyPath={() => onCopyPath(entry.id)} onOpen={() => onOpen(entry.id)} />
+                <HistoryActionsMenu
+                  ref={(el) => { if (el) menuRefs.current.set(entry.id, el); else menuRefs.current.delete(entry.id); }}
+                  entry={entry}
+                  busy={busy}
+                  onPreview={() => onPreview(entry)}
+                  onTrim={() => onTrim(entry)}
+                  onRename={async () => startEdit(entry)}
+                  onCopyPath={() => onCopyPath(entry.id)}
+                  onReveal={() => onReveal(entry.id)}
+                  onOpen={() => onOpen(entry.id)}
+                  onDelete={() => onDelete(entry.id)} />
                 <IconButton label={`在文件夹中显示 ${entry.name}`} disabled={busy} onClick={() => void onReveal(entry.id)}>
                   <FolderOpen size={18} />
                 </IconButton>

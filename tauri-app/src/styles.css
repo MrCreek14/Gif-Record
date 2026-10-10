@@ -126,10 +126,19 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .5; }
 @keyframes surface-fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes preview-enter { from { transform: translateY(10px) scale(.965); } to { transform: translateY(0) scale(1); } }
 @keyframes preview-exit { from { transform: translateY(0) scale(1); } to { transform: translateY(6px) scale(.98); } }
+.trim-page { background: #f8fafc; box-shadow: -24px 0 60px rgb(15 23 42 / .18); }
+.trim-page[data-state="open"] { animation: trim-enter 260ms var(--ui-ease) both; }
+.trim-page[data-state="closed"] { animation: trim-exit 200ms var(--ui-ease) both; pointer-events: none; }
+@keyframes trim-enter { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes trim-exit { from { transform: translateX(0); } to { transform: translateX(100%); } }
+.stage-pan { cursor: grab; }
+.stage-pan:active { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) {
   .app-select, .app-select::picker(select), .app-select::picker-icon, .app-select option,
   .history-row, .history-thumbnail, .history-menu-trigger, .history-menu-item { transition: none; }
   .history-menu, .preview-overlay, .preview-dialog, .preview-image { animation: none !important; }
+  .trim-page { animation: none !important; }
+  .trim-page[data-state="closed"] { transform: translateX(100%); }
   .history-thumbnail:hover, .history-thumbnail:active, .history-menu-trigger:active { transform: none; }
   .history-menu[data-state="closed"], .preview-overlay[data-state="closed"] { opacity: 0; }
 }

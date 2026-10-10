@@ -1,5 +1,7 @@
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AppStatus } from "../types";
+import { tooltipPlacement } from "../tooltip";
 
 export function cx(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(" ");
@@ -107,6 +109,66 @@ export function IconButton({
     >
       {children}
     </button>
+  );
+}
+
+export function Hint({
+  label,
+  children,
+  align = "left",
+  className,
+}: {
+  label: string;
+  children: ReactNode;
+  align?: "left" | "right";
+  className?: string;
+}) {
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
+  const [placement, setPlacement] = useState<"top" | "bottom">("bottom");
+
+  const chooseSide = () => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    let bounds = { top: 0, bottom: window.innerHeight };
+    for (let node = anchor.parentElement; node; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") {
+        const box = node.getBoundingClientRect();
+        bounds = { top: box.top, bottom: box.bottom };
+        break;
+      }
+    }
+    setPlacement(tooltipPlacement(rect, bounds, tipRef.current?.offsetHeight ?? 0));
+  };
+
+  return (
+    <span
+      ref={anchorRef}
+      onPointerEnter={chooseSide}
+      onFocus={chooseSide}
+      className={cx("group relative inline-flex", className)}
+    >
+      <button
+        type="button"
+        aria-label={label}
+        onClick={(event) => event.preventDefault()}
+        className="grid h-4 w-4 place-items-center rounded-full border border-slate-300 text-[10px] font-bold leading-none text-slate-400 transition-colors duration-150 hover:border-slate-400 hover:text-slate-600 focus-visible:border-blue-500 focus-visible:text-blue-600"
+      >
+        ?
+      </button>
+      <span
+        ref={tipRef}
+        role="tooltip"
+        className={cx(
+          "pointer-events-none invisible absolute z-30 w-max max-w-[240px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-normal leading-5 text-slate-500 shadow-lg group-hover:visible group-focus-within:visible",
+          placement === "top" ? "bottom-full mb-2" : "top-full mt-2",
+          align === "right" ? "right-0" : "left-0",
+        )}
+      >
+        {children}
+      </span>
+    </span>
   );
 }
 

@@ -6,6 +6,7 @@ import { deriveControlState } from "./state";
 import { formatBytes } from "./format";
 import { historyBytes } from "./recording";
 import { HistoryList } from "./components/HistoryList";
+import { GifTrimmer } from "./components/GifTrimmer";
 import { RecordSettings } from "./components/RecordSettings";
 import { TitleBar } from "./components/TitleBar";
 import { WorkbenchFooter } from "./components/WorkbenchFooter";
@@ -19,6 +20,7 @@ export default function App() {
   const [mode, setMode] = useState<CaptureTarget["kind"]>("region");
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState<string | null>(null), [feedback, setFeedback] = useState<string | null>(null);
   const [preview, setPreview] = useState<HistoryEntry | null>(null);
+  const [trimEntry, setTrimEntry] = useState<HistoryEntry | null>(null);
   const snapshotRef = useRef(snapshot), working = useRef(false);
   snapshotRef.current = snapshot;
   useEffect(() => {
@@ -96,7 +98,8 @@ export default function App() {
                 onReveal={id => guarded(() => bridge.revealRecording(id), "定位失败")}
                 onDelete={id => guarded(() => bridge.deleteRecording(id), "删除失败")}
                 onRename={(id, name) => guarded(() => bridge.renameRecording(id, name), "重命名失败")}
-                onCopyPath={id => guarded(async () => { await bridge.copyRecordingPath(id); setFeedback("文件路径已复制"); }, "复制失败")} />
+                onCopyPath={id => guarded(async () => { await bridge.copyRecordingPath(id); setFeedback("文件路径已复制"); }, "复制失败")}
+                onTrim={setTrimEntry} />
             </div>
             <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
               <span>记录文件共 {formatBytes(historyBytes(snapshot.history))}</span>
@@ -115,6 +118,12 @@ export default function App() {
     <RecordingPreview
       entry={preview}
       bridge={bridge}
-      onClose={closePreview} />
+      onClose={closePreview}
+      onTrim={target => { setPreview(null); setTrimEntry(target); }} />
+    <GifTrimmer
+      entry={trimEntry}
+      bridge={bridge}
+      onClose={() => setTrimEntry(null)}
+      onSaved={(saved) => setFeedback(`已保存 ${saved.name}`)} />
   </div>;
 }
