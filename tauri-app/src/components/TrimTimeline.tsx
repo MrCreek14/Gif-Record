@@ -6,18 +6,25 @@ import { cx } from "./ui";
 type PickMode = "set" | "range" | "toggle";
 interface TimelineItem { index: number; end: number; label: string; caption?: string }
 
-function TrimStrip({ session, items, tiles, active, current, selected, excluded, label, cardWidth, onPick, onExtend }: {
+function TrimGrid({ session, items, tiles, active, current, selected, excluded, label, onPick, onExtend }: {
   session: TrimSession; items: TimelineItem[]; tiles: ReadonlyMap<number, TrimTile>;
   active: number; current: number; selected: ReadonlySet<number>; excluded: ReadonlySet<number>;
-  label: string; cardWidth: number; onPick: (index: number, mode: PickMode) => void; onExtend?: (index: number) => void;
+  label: string; onPick: (index: number, mode: PickMode) => void; onExtend?: (index: number) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
-  const [bounds, setBounds] = useState({ left: 0, width: 0 });
-  const stride = cardWidth + 8;
-  const range = visibleFrameRange(items.length, cardWidth, bounds.left, bounds.width);
+  const [bounds, setBounds] = useState({ top: 0, width: 0, height: 0 });
+  const cardWidth = Math.max(1, bounds.width);
+  const scale = Math.min(cardWidth / session.tileWidth, 80 / session.tileHeight);
+  const imageHeight = session.tileHeight * scale;
+  const cardHeight = imageHeight + (items[0]?.caption ? 43 : 23);
+  const stride = cardHeight + 8;
+  const rowCount = items.length;
+  const rows = visibleFrameRange(rowCount, cardHeight, bounds.top, bounds.height);
+  const start = rows.start;
+  const end = rows.end;
   useEffect(() => {
     const element = viewport.current!;
-    const measure = () => setBounds({ left: element.scrollLeft, width: element.clientWidth });
+    const measure = () => setBounds({ top: element.scrollTop, width: element.clientWidth, height: element.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -25,17 +32,16 @@ function TrimStrip({ session, items, tiles, active, current, selected, excluded,
   }, []);
   useEffect(() => {
     const element = viewport.current!;
-    const left = Math.max(0, active) * stride;
-    if (left < element.scrollLeft) element.scrollLeft = left;
-    else if (left + cardWidth > element.scrollLeft + element.clientWidth) element.scrollLeft = left + cardWidth - element.clientWidth;
-    setBounds({ left: element.scrollLeft, width: element.clientWidth });
-  }, [active, stride, cardWidth, items]);
+    const top = Math.max(0, active) * stride;
+    if (top < element.scrollTop) element.scrollTop = top;
+    else if (top + cardHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + cardHeight - element.clientHeight;
+    setBounds({ top: element.scrollTop, width: element.clientWidth, height: element.clientHeight });
+  }, [active, stride, cardHeight, bounds.width, bounds.height, items]);
 
-  const height = session.tileHeight + (items[0]?.caption ? 43 : 23);
-  return <div ref={viewport} tabIndex={-1} aria-label={label} className="overflow-x-auto overflow-y-hidden pb-1 outline-none"
-    onScroll={(event) => setBounds({ left: event.currentTarget.scrollLeft, width: event.currentTarget.clientWidth })}>
-    <div className="relative my-1" style={{ width: items.length * stride, height }}>
-      {items.slice(range.start, range.end).map((item, offset) => {
+  return <div ref={viewport} tabIndex={-1} aria-label={label} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none"
+    onScroll={(event) => setBounds({ top: event.currentTarget.scrollTop, width: event.currentTarget.clientWidth, height: event.currentTarget.clientHeight })}>
+    <div className="relative" style={{ height: Math.max(0, rowCount * stride - 8) }}>
+      {items.slice(start, end).map((item, offset) => {
         const tile = tiles.get(item.index);
         let selectedCount = 0, excludedCount = 0;
         for (let index = item.index; index < item.end; index++) {
@@ -50,12 +56,14 @@ function TrimStrip({ session, items, tiles, active, current, selected, excluded,
             event.preventDefault(); viewport.current?.focus();
             onPick(item.index, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "set");
           }} onPointerEnter={() => onExtend?.(item.index)}
-          className={cx("absolute top-0 flex flex-col items-center overflow-hidden rounded border bg-white text-slate-600 transition-shadow duration-100",
+          className={cx("absolute flex flex-col items-center overflow-hidden rounded border bg-white text-slate-600 transition-shadow duration-100",
             selectedCount > 0 ? "border-blue-600 bg-blue-50" : isCurrent ? "border-blue-500 bg-blue-50" : "border-slate-200 hover:border-slate-300",
             fullyExcluded && "opacity-35 grayscale")}
-          style={{ left: (range.start + offset) * stride, width: cardWidth, height }}>
-          <span className="relative shrink-0 bg-slate-100" style={{ width: session.tileWidth, height: session.tileHeight,
+          style={{ left: 0, top: (start + offset) * stride, width: cardWidth, height: cardHeight }}>
+          <span className="relative flex w-full shrink-0 justify-center overflow-hidden bg-slate-100" style={{ height: imageHeight }}>
+          <span className="absolute top-0" style={{ width: session.tileWidth, height: session.tileHeight, transform: `scale(${scale})`, transformOrigin: "top center",
             backgroundImage: tile ? `url(${tile.url})` : undefined, backgroundPosition: tile ? `-${tile.x}px -${tile.y}px` : undefined }}>
+          </span>
             {!tile && <span className="text-[10px] text-slate-400">{item.index + 1}</span>}
             {selectedCount > 0 && <span aria-hidden className="pointer-events-none absolute inset-0 bg-blue-500/25" />}
             {excludedCount > 0 && <span aria-hidden className="absolute right-0 top-0 bg-white/90 px-1 text-[10px] text-red-600">{fullyExcluded ? "已删" : `删 ${excludedCount}`}</span>}
@@ -80,19 +88,22 @@ export function TrimTimeline({ session, groups, groupIndex, overview, detail, lo
   const frameItems = useMemo(() => group ? Array.from({ length: group.end - group.start }, (_, offset) => ({
     index: group.start + offset, end: group.start + offset + 1, label: `第 ${group.start + offset + 1} 帧`,
   })) : [], [group]);
-  return <div className="shrink-0 space-y-2">
-    <div className="flex items-center justify-between text-xs text-slate-500">
-      <span>时间组 · 每 0.5 秒一组</span><span>{groups.length} 组 · 点击查看详细帧</span>
+  return <div className="trim-timeline">
+    <section className="trim-timeline-section">
+    <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
+      <span>时间组</span><span className="text-[10px]">每 0.5 秒一组 · {groups.length} 组</span>
     </div>
-    <TrimStrip session={session} items={groupItems} tiles={overview} active={groupIndex} current={current} selected={selected} excluded={excluded}
-      label="时间组" cardWidth={Math.max(120, session.tileWidth)} onPick={onPick} />
-    {group && <>
-      <div className="flex items-center gap-3 text-xs text-slate-500">
-        <span>组内帧 · {trimTimeLabel(group.startMs)}–{trimTimeLabel(group.endMs)} · 第 {group.start + 1}–{group.end} 帧</span>
-        {loading && <span role="status">正在加载详细帧…</span>}
+    <TrimGrid session={session} items={groupItems} tiles={overview} active={groupIndex} current={current} selected={selected} excluded={excluded}
+      label="时间组" onPick={onPick} />
+    </section>
+    {group && <section className="trim-timeline-section">
+      <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
+        <span>组内帧</span>
+        <span className="text-[10px]">{trimTimeLabel(group.startMs)}–{trimTimeLabel(group.endMs)} · 第 {group.start + 1}–{group.end} 帧</span>
+        {loading && <span className="text-[10px]" role="status">正在加载详细帧…</span>}
       </div>
-      <TrimStrip session={session} items={frameItems} tiles={detail} active={current - group.start} current={current} selected={selected} excluded={excluded}
-        label="组内帧时间轴" cardWidth={Math.max(64, session.tileWidth)} onPick={onPick} onExtend={onExtend} />
-    </>}
+      <TrimGrid session={session} items={frameItems} tiles={detail} active={current - group.start} current={current} selected={selected} excluded={excluded}
+        label="组内帧时间轴" onPick={onPick} onExtend={onExtend} />
+    </section>}
   </div>;
 }

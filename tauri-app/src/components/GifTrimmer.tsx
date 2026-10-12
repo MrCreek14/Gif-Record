@@ -180,10 +180,11 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
       <span className="ml-auto hidden shrink-0 text-xs text-slate-400 xl:block">← → 逐帧 · Shift 跳 10 · Space 预览 · Delete 删除选中 · Ctrl+Z 撤销</span>
     </div>
 
-    <div className="min-h-0 flex-1 overflow-auto">
-      <div className="flex h-full min-h-[360px] w-full flex-col gap-3 p-5">
+    <div className="trim-content min-h-0 flex-1 overflow-auto">
+      <div className="trim-content-inner flex h-full min-h-[280px] w-full flex-col gap-3 p-5">
         {(error || thumbnailError) && <div role="alert" className="shrink-0 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error || thumbnailError}</div>}
-        {!session ? <p className="py-24 text-center text-sm text-slate-500">正在读取 GIF…</p> : <>
+        {!session ? <p className="py-24 text-center text-sm text-slate-500">正在读取 GIF…</p> : <div className="trim-workspace">
+          <div className="trim-preview-column">
           <div className="relative min-h-[160px] flex-1 rounded-xl border border-slate-200 bg-white shadow-sm">
             <div className="absolute inset-4 flex items-center justify-center">
             {previewing
@@ -197,20 +198,22 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
           <div className="shrink-0 text-center text-xs text-slate-500">
             {previewing ? "正在播放保留帧的最终结果" : `第 ${Math.min(current + 1, frameCount)} 帧（选中帧的静态画面）`}
           </div>
-
+          </div>
+          <aside className="trim-sidebar" aria-label="剪辑帧列表">
           <TrimTimeline session={session} groups={groups} groupIndex={groupIndex} overview={overview.tiles} detail={detail.tiles} loading={detail.loading}
             current={current} selected={selected} excluded={excluded}
             onPick={(index, mode) => { pick(index, mode); dragging.current = mode === "set"; }}
             onExtend={(index) => { if (dragging.current && anchor !== null) setSelected(new Set(rangeSelect(anchor, index))); }} />
 
-          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
             <span>已选 <strong className="text-blue-700">{selected.size}</strong> 帧</span>
             {overview.loading && <span role="status">正在加载时间组 {overview.tiles.size} / {groups.length}</span>}
             <span className="flex items-center gap-1"><span className="inline-block h-3 w-3 rounded border border-blue-600 bg-blue-500/30" />选中</span>
             <span className="flex items-center gap-1"><span className="inline-block h-3 w-3 rounded border-2 border-blue-500" />当前帧</span>
             <span className="flex items-center gap-1"><span className="inline-block h-3 w-3 rounded border border-slate-300 bg-slate-200" />已排除（保存时不输出）</span>
           </div>
-        </>}
+          </aside>
+        </div>}
       </div>
     </div>
 

@@ -130,9 +130,9 @@ export function RecordingPreview({ entry, bridge, onClose, onTrim }: { entry: Hi
         </div>
       </div> : <p className="py-16 text-center text-sm text-slate-500">正在读取 GIF…</p>}</div>
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-200 px-5 py-4">
+        <span className="mr-auto text-xs text-slate-500">{preview && `${preview.width} × ${preview.height} · ${formatDuration(preview.durationMs)} · ${formatBytes(preview.bytes)}`}</span>
         <button className="primary-button" onClick={() => onTrim(shownEntry)}>
           <Scissors size={16} />剪辑</button>
-        <span className="mr-auto text-xs text-slate-500">{preview && `${preview.width} × ${preview.height} · ${formatDuration(preview.durationMs)} · ${formatBytes(preview.bytes)}`}</span>
         <button className="secondary-button" onClick={() => void action(() => bridge.revealRecording(shownEntry.id))}>
           <FolderOpen size={16} />定位文件</button>
         <button className="secondary-button" onClick={() => void action(() => bridge.openRecording(shownEntry.id))}>
