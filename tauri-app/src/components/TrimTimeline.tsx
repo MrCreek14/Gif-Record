@@ -76,11 +76,13 @@ function TrimGrid({ session, items, tiles, active, current, selected, excluded, 
   </div>;
 }
 
-export function TrimTimeline({ session, groups, groupIndex, overview, detail, loading, current, selected, excluded, onPick, onExtend }: {
+export function TrimTimeline({ session, groups, groupIndex, overview, detail, loading, current, selected, excluded, onPick, onGroupPick, onExtend, onSelectGroup }: {
   session: TrimSession; groups: TrimGroup[]; groupIndex: number;
   overview: ReadonlyMap<number, TrimTile>; detail: ReadonlyMap<number, TrimTile>; loading: boolean;
   current: number; selected: ReadonlySet<number>; excluded: ReadonlySet<number>;
   onPick: (index: number, mode: PickMode) => void; onExtend: (index: number) => void;
+  onGroupPick: (index: number, mode: PickMode) => void;
+  onSelectGroup: (invert: boolean) => void;
 }) {
   const group = groups[groupIndex];
   const groupItems = useMemo(() => groups.map((value) => ({ index: value.start, end: value.end,
@@ -91,14 +93,21 @@ export function TrimTimeline({ session, groups, groupIndex, overview, detail, lo
   return <div className="trim-timeline">
     <section className="trim-timeline-section">
     <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
-      <span>时间组</span><span className="text-[10px]">每 0.5 秒一组 · {groups.length} 组</span>
+      <span>时间组</span>
+      <span className="text-[10px]">每 0.5 秒一组 · {groups.length} 组</span>
     </div>
     <TrimGrid session={session} items={groupItems} tiles={overview} active={groupIndex} current={current} selected={selected} excluded={excluded}
-      label="时间组" onPick={onPick} />
+      label="时间组" onPick={onGroupPick} />
     </section>
     {group && <section className="trim-timeline-section">
       <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
-        <span>组内帧</span>
+        <div className="flex items-center justify-between gap-1">
+          <span>组内帧</span>
+          <div className="flex gap-1">
+            <button className="secondary-button !px-2 !py-1 !text-[10px]" aria-label="组内帧全选" title="选择当前组保留帧" onClick={() => onSelectGroup(false)}>全选</button>
+            <button className="secondary-button !px-2 !py-1 !text-[10px]" aria-label="组内帧反选" title="反选当前组保留帧" onClick={() => onSelectGroup(true)}>反选</button>
+          </div>
+        </div>
         <span className="text-[10px]">{trimTimeLabel(group.startMs)}–{trimTimeLabel(group.endMs)} · 第 {group.start + 1}–{group.end} 帧</span>
         {loading && <span className="text-[10px]" role="status">正在加载详细帧…</span>}
       </div>

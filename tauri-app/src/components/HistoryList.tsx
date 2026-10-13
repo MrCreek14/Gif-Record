@@ -42,14 +42,15 @@ export function HistoryList({
   // 只为可见条目按需解码缩略图
   useEffect(() => {
     for (const entry of page.items) {
-      if (entry.thumbnail || thumbs[entry.id] !== undefined || requested.current.has(entry.id)) continue;
-      requested.current.add(entry.id);
+      const key = `${entry.id}:${entry.createdAt}:${entry.bytes}`;
+      if (entry.thumbnail || thumbs[key] !== undefined || requested.current.has(key)) continue;
+      requested.current.add(key);
       void onThumbnail(entry.id)
         .then((url) => {
-          if (mounted.current) setThumbs((current) => ({ ...current, [entry.id]: url }));
+          if (mounted.current) setThumbs((current) => ({ ...current, [key]: url }));
         })
         .catch(() => {
-          if (mounted.current) setThumbs((current) => ({ ...current, [entry.id]: null }));
+          if (mounted.current) setThumbs((current) => ({ ...current, [key]: null }));
         });
     }
   }, [page.items, onThumbnail]);
@@ -83,7 +84,7 @@ export function HistoryList({
     <div>
       <ul className="">
         {page.items.map((entry) => {
-          const source = entry.thumbnail ?? thumbs[entry.id] ?? null;
+          const source = entry.thumbnail ?? thumbs[`${entry.id}:${entry.createdAt}:${entry.bytes}`] ?? null;
           return (
             <li key={entry.id} className="history-row mb-2.5 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3" onContextMenu={(event) => { event.preventDefault(); menuRefs.current.get(entry.id)?.openAt(event.clientX, event.clientY); }}>
               <button
@@ -106,6 +107,7 @@ export function HistoryList({
                   <div className="flex items-center gap-1">
                     <input
                       autoFocus
+                      aria-label="录制名称"
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       onKeyDown={(event) => {
@@ -124,8 +126,8 @@ export function HistoryList({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => onPreview(entry)}
-                    title={entry.name}
+                    onClick={() => startEdit(entry)}
+                    title={`重命名 ${entry.name}`}
                     className="block max-w-full truncate text-left text-sm font-medium text-slate-900 transition-colors duration-150 hover:text-blue-700"
                   >
                     {entry.name}

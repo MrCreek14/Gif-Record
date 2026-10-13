@@ -3,6 +3,19 @@ import type { TrimFrame, TrimGroup } from "./types";
 export const TRIM_BATCH_SIZE = 32;
 
 /**
+ * 范围选择
+ */
+export function selectFrameRange(selected: ReadonlySet<number>, excluded: ReadonlySet<number>, start: number, end: number, invert: boolean): Set<number> {
+  const next = new Set([...selected].filter((index) => !excluded.has(index)));
+  for (let index = start; index < end; index++) {
+    if (excluded.has(index)) continue;
+    if (invert && next.has(index)) next.delete(index);
+    else next.add(index);
+  }
+  return next;
+}
+
+/**
  * 半秒时间组
  */
 export function groupTrimFrames(frames: TrimFrame[]): TrimGroup[] {

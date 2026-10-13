@@ -315,6 +315,23 @@ pub fn export_from_bytes(bytes: &[u8], keep: &[u32], dir: &Path, stem: &str) -> 
     Ok((path, out.duration_ms))
 }
 
+/// 覆盖剪辑文件
+pub fn overwrite_from_bytes(bytes: &[u8], keep: &[u32], target: &Path) -> Result<u64, String> {
+    let out = encode_kept(bytes, keep, false)?;
+    let name = target.file_name().ok_or("文件路径无效")?.to_string_lossy();
+    let temporary = target.with_file_name(format!(".{name}.trim-{}-{}.tmp", std::process::id(), chrono::Utc::now().timestamp_micros()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|e| format!("写入剪辑文件失败 {e}"))?;
+    let result = (|| {
+        file.write_all(&out.bytes).and_then(|_| file.sync_all()).map_err(|e| format!("写入剪辑文件失败 {e}"))?;
+        drop(file);
+        std::fs::rename(&temporary, target).map_err(|e| format!("覆盖保存失败 {e}"))
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    result?;
+    Ok(out.duration_ms)
+}
+
 /// 第 index 帧合成后的完整画面，PNG data URL。O(index)，不缓冲全部帧。
 pub fn frame_png(bytes: &[u8], index: usize) -> Result<String, String> {
     let mut options = gif::DecodeOptions::new();
@@ -620,6 +637,53 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), preview_bytes);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_matches_preview_and_refreshes_history() {
+        let bytes = fixture_bytes(&sample_gif());
+        let dir = std::env::temp_dir().join(format!("lightgif-trim-overwrite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("original.gif");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut history = crate::history::HistoryStore::load(dir.join("history.json"), &dir.join("missing"));
+        history.add(&path, 999).unwrap();
+        let id = history.entries[0].id.clone();
+        let duration = overwrite_from_bytes(&bytes, &[0, 2], &path).unwrap();
+        let actual = std::fs::read(&path).unwrap();
+        let preview = preview_from_bytes(&bytes, &[0, 2]).unwrap();
+        assert_eq!(duration, preview.duration_ms);
+        assert_eq!(decode_rgba(&actual), decode_rgba(&encode_kept(&bytes, &[0, 2], false).unwrap().bytes));
+        assert_eq!(read_gif(&actual).unwrap().frames.len(), 2);
+        history.add(&path, duration).unwrap();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].id, id);
+        assert_eq!(history.entries[0].bytes, actual.len() as u64);
+        assert_eq!(history.entries[0].duration_ms, duration);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_failure_preserves_original() {
+        let bytes = fixture_bytes(&sample_gif());
+        let dir = std::env::temp_dir().join(format!("lightgif-trim-overwrite-failure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("original.gif");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(overwrite_from_bytes(&bytes, &[], &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(overwrite_from_bytes(b"invalid", &[0], &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        #[cfg(windows)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(overwrite_from_bytes(&bytes, &[0], &path).is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            drop(locked);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

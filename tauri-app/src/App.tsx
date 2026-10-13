@@ -88,7 +88,7 @@ export default function App() {
               <FolderOpen size={16} />打开目录</button>}
             bodyClassName="!p-0 flex min-h-0 flex-col">
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <p className="mb-3 text-xs leading-5 text-slate-500">点击预览 GIF，删除的文件会移至回收站。</p>
+              <p className="mb-3 text-xs leading-5 text-slate-500">点击缩略图预览，点击名称重命名；删除的文件会移至回收站。</p>
               <HistoryList
                 entries={snapshot.history}
                 busy={busy}

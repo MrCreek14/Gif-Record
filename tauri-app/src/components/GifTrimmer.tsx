@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, FloppyDisk, Pause, Play, Scissors, Trash } from 
 import type { Bridge } from "../bridge";
 import type { HistoryEntry, TrimPreview, TrimSession } from "../types";
 import { usePresence } from "../usePresence";
-import { keepFromExcluded, rangeSelect, stepIndex, toggleSelection, totalDurationMs, groupTrimFrames, groupForFrame } from "../trim";
+import { keepFromExcluded, rangeSelect, stepIndex, toggleSelection, totalDurationMs, groupTrimFrames, groupForFrame, selectFrameRange } from "../trim";
 import { useTrimTiles } from "../useTrimTiles";
 import { formatBytes, formatDuration } from "../format";
 import { TrimTimeline } from "./TrimTimeline";
@@ -133,12 +133,12 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
     else if (mode === "toggle") setSelected(toggleSelection(selected, index));
     else { setSelected(new Set([index])); setAnchor(index); }
   };
-  const save = async () => {
+  const save = async (overwrite = false) => {
     if (!entry || keep.length === 0 || busy) return;
     const savingSession = activeSession.current;
     setBusy(true); setError(null);
     try {
-      const saved = await bridge.saveTrim(entry.id, keep, saveName.trim() || undefined);
+      const saved = await bridge.saveTrim(entry.id, keep, overwrite ? undefined : saveName.trim() || undefined, overwrite);
       onSaved(saved);
       if (activeSession.current === savingSession) onClose();
     } catch (reason) {
@@ -158,7 +158,7 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
     if (key === "End") { event.preventDefault(); setCurrent(Math.max(0, frameCount - 1)); return; }
     if (key === " ") { event.preventDefault(); setPreviewing((value) => !value); return; }
     if (key === "Delete") { event.preventDefault(); deleteSelected(); return; }
-    if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a") { event.preventDefault(); setSelected(new Set(keepFromExcluded(frameCount, new Set()))); return; }
+    if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "a") { event.preventDefault(); setSelected(selectFrameRange(new Set(), excluded, 0, frameCount, false)); return; }
     if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "z") { event.preventDefault(); undo(); return; }
   };
 
@@ -202,6 +202,8 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
           <aside className="trim-sidebar" aria-label="剪辑帧列表">
           <TrimTimeline session={session} groups={groups} groupIndex={groupIndex} overview={overview.tiles} detail={detail.tiles} loading={detail.loading}
             current={current} selected={selected} excluded={excluded}
+            onSelectGroup={(invert) => { if (currentGroup) setSelected((value) => selectFrameRange(value, excluded, currentGroup.start, currentGroup.end, invert)); }}
+            onGroupPick={(index, mode) => { dragging.current = false; if (mode === "set") setCurrent(index); else pick(index, mode); }}
             onPick={(index, mode) => { pick(index, mode); dragging.current = mode === "set"; }}
             onExtend={(index) => { if (dragging.current && anchor !== null) setSelected(new Set(rangeSelect(anchor, index))); }} />
 
@@ -243,10 +245,12 @@ export function GifTrimmer({ entry, bridge, onClose, onSaved }: {
             aria-label="另存文件名"
             placeholder="文件名"
             className="w-44 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-400 focus:outline-none" />
+          <button className="secondary-button" disabled={!session || keep.length === 0 || busy} title={`覆盖 ${shownEntry.name}`} onClick={() => void save(true)}>
+            <FloppyDisk size={16} />覆盖保存</button>
           <button className="primary-button" disabled={!session || keep.length === 0 || busy} onClick={() => void save()}>
             <FloppyDisk size={16} />{busy ? "正在保存…" : "另存为新文件"}</button>
         </div>
-        <p className="mt-2 flex items-center gap-1 text-xs text-slate-400"><Scissors size={13} />剪辑不会修改原文件，结果另存为「{saveName || "原文件名"}-剪辑.gif」</p>
+        <p className="mt-2 flex items-center gap-1 text-xs text-slate-400"><Scissors size={13} />覆盖保存替换原 GIF；另存为「{saveName || "原文件名"}-剪辑.gif」保留原文件</p>
       </div>
     </div>
   </div>;

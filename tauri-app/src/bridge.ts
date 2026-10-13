@@ -17,7 +17,7 @@ export interface Bridge {
   loadTrimThumbnails(id: string, indices: number[], onBatch: (batch: TrimBatch) => void, onError: (message: string) => void): Promise<() => void>;
   getTrimFrame(id: string, index: number): Promise<string>;
   previewTrim(id: string, keep: number[]): Promise<TrimPreview>;
-  saveTrim(id: string, keep: number[], name?: string): Promise<HistoryEntry>;
+  saveTrim(id: string, keep: number[], name?: string, overwrite?: boolean): Promise<HistoryEntry>;
   copyRecordingPath(id: string): Promise<void>;
   openOutputDir(): Promise<void>;
   getSelectionContext(): Promise<SelectionContext>;
@@ -119,7 +119,7 @@ function createTauriBridge(): Bridge {
     },
     getTrimFrame: (id, index) => invoke<string>("get_trim_frame", { id, index }),
     previewTrim: (id, keep) => invoke<TrimPreview>("preview_trim", { id, keep }),
-    saveTrim: (id, keep, name) => invoke<HistoryEntry>("save_trim", { id, keep, name: name ?? null }),
+    saveTrim: (id, keep, name, overwrite = false) => invoke<HistoryEntry>("save_trim", { id, keep, name: name ?? null, overwrite }),
     async dismissSelf() {
       await getCurrentWindow().hide();
     },
@@ -325,7 +325,15 @@ function createMockBridge(preview: string | null): Bridge {
     async previewTrim(_id, keep) {
       return { dataUrl: "/preview.gif", width: 640, height: 360, durationMs: keep.length * 100, bytes: keep.length * 1024 } satisfies TrimPreview;
     },
-    async saveTrim() {
+    async saveTrim(id, keep, _name, overwrite = false) {
+      if (overwrite) {
+        const original = state.history.find((entry) => entry.id === id);
+        if (!original) throw new Error("录制记录已不存在");
+        const saved = { ...original, bytes: keep.length * 1024, durationMs: keep.length * 100, createdAt: new Date().toISOString(), thumbnail: null };
+        state = { ...state, history: state.history.map((entry) => entry.id === id ? saved : entry) };
+        publish();
+        return saved;
+      }
       return { id: "preview", path: "/preview.gif", name: "示例剪辑-剪辑.gif", createdAt: new Date().toISOString(), bytes: 4096, durationMs: 1200, thumbnail: null } satisfies HistoryEntry;
     },
     async copyRecordingPath(id) { const entry = state.history.find(item => item.id === id); if (!entry) throw new Error("记录已不存在"); await navigator.clipboard.writeText(entry.path); },

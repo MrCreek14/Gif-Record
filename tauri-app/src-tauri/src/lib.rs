@@ -311,12 +311,12 @@ fn request_exit(app:&tauri::AppHandle){
     Ok(())
 }
 #[tauri::command] fn cancel_trim_thumbnails(job_id:String,state:State<Shared>){state.trim_jobs.cancel(&job_id);}
-#[tauri::command] async fn save_trim(id:String,keep:Vec<u32>,name:Option<String>,app:tauri::AppHandle)->Result<model::HistoryEntry,String>{
+#[tauri::command] async fn save_trim(id:String,keep:Vec<u32>,name:Option<String>,overwrite:Option<bool>,app:tauri::AppHandle)->Result<model::HistoryEntry,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<Shared>();
         let (path,stem,dir)={let settings=state.settings.lock().unwrap();let path=settings.history.resolve(&id)?;let fallback=path.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_default();let stem=trim::resolve_stem(name.as_deref(),&fallback);let dir=path.parent().map(|p|p.to_path_buf()).unwrap_or_else(||settings.output.clone());(path,stem,dir)};
         let bytes=std::fs::read(&path).map_err(|_|"文件已不存在或无法读取".to_string())?;
-        let (out,duration)=trim::export_from_bytes(&bytes,&keep,&dir,&stem)?;
+        let (out,duration)=if overwrite.unwrap_or(false){let duration=trim::overwrite_from_bytes(&bytes,&keep,&path)?;(path,duration)}else{trim::export_from_bytes(&bytes,&keep,&dir,&stem)?};
         let entry={let mut settings=state.settings.lock().unwrap();settings.history.add(&out,duration)?;settings.history.entries.first().cloned().ok_or("保存后未找到记录")?};
         publish(&app);
         Ok(entry)

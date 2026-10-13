@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { clampIndex, keepFromExcluded, rangeSelect, stepIndex, toggleSelection, totalDurationMs, visibleFrameRange, thumbnailObjectUrl, groupTrimFrames, groupForFrame } from "./trim";
+import { clampIndex, keepFromExcluded, rangeSelect, stepIndex, toggleSelection, totalDurationMs, visibleFrameRange, thumbnailObjectUrl, groupTrimFrames, groupForFrame, selectFrameRange } from "./trim";
+
+describe("范围全选和反选", () => {
+  it("全选跳过已删除帧", () => {
+    expect([...selectFrameRange(new Set([1]), new Set([1, 3]), 0, 5, false)]).toEqual([0, 2, 4]);
+  });
+  it("组内反选保留组外选择，反选两次恢复", () => {
+    const selected = new Set([0, 2, 5]);
+    const excluded = new Set([3]);
+    const inverted = selectFrameRange(selected, excluded, 2, 5, true);
+    expect([...inverted].sort()).toEqual([0, 4, 5]);
+    expect([...selectFrameRange(inverted, excluded, 2, 5, true)].sort()).toEqual([0, 2, 5]);
+    expect([...selected]).toEqual([0, 2, 5]);
+  });
+  it("尾组全选不改变组外选择", () => {
+    expect([...selectFrameRange(new Set([0]), new Set([4]), 4, 6, false)]).toEqual([0, 5]);
+    expect([...selectFrameRange(new Set([0]), new Set([4, 5]), 4, 6, true)]).toEqual([0]);
+  });
+});
 
 describe("半秒分组", () => {
   it("按播放时间处理边界和尾组", () => {
