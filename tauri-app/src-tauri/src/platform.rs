@@ -1,6 +1,6 @@
 use crate::model::Region;
 use std::{path::Path, ptr};
-use windows_sys::Win32::{Foundation::{LPARAM, RECT}, Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL, HDC, HMONITOR}, UI::{Shell::{ShellExecuteW, SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING}, WindowsAndMessaging::{GetSystemMetrics, GetWindowRect, SetWindowDisplayAffinity, SW_SHOWNORMAL}}};
+use windows_sys::Win32::{Foundation::{LPARAM, RECT}, Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL, HDC, HMONITOR}, UI::{Shell::{ShellExecuteW, SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING}, WindowsAndMessaging::{GetSystemMetrics, GetWindowRect, SetWindowDisplayAffinity, GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, SW_SHOWNORMAL}}};
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
 pub fn bounds() -> Region { unsafe { Region { x:GetSystemMetrics(76), y:GetSystemMetrics(77), width:GetSystemMetrics(78) as u32, height:GetSystemMetrics(79) as u32 } } }
@@ -46,7 +46,15 @@ pub fn recycle(path: &Path) -> Result<(), String> {
     if result != 0 || operation.fAnyOperationsAborted != 0 { return Err(format!("移入回收站失败 {result}")); }
     Ok(())
 }
-pub fn exclude(window: &tauri::WebviewWindow) { if let Ok(h) = window.hwnd() { unsafe { SetWindowDisplayAffinity(h.0 as _,17); } } }
+pub fn exclude(window: &tauri::WebviewWindow) -> bool {
+    let Ok(h) = window.hwnd() else { return false; };
+    (unsafe { SetWindowDisplayAffinity(h.0 as _, WDA_EXCLUDEFROMCAPTURE) != 0 }) && excluded(window)
+}
+pub fn excluded(window: &tauri::WebviewWindow) -> bool {
+    let Ok(h) = window.hwnd() else { return false; };
+    let mut affinity = 0;
+    unsafe { GetWindowDisplayAffinity(h.0 as _, &mut affinity) != 0 && affinity == WDA_EXCLUDEFROMCAPTURE }
+}
 pub fn outside(window: &tauri::WebviewWindow, region: Region) -> bool {
     let Ok(h) = window.hwnd() else { return false; };
     let mut r: RECT = unsafe { std::mem::zeroed() };

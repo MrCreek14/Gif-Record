@@ -28,6 +28,12 @@ pub fn place(region:Region,size:(i32,i32),monitor:Region)->Option<(i32,i32)>{
     None
 }
 pub fn countdown_place(region:Region,size:(i32,i32),monitor:Region)->(i32,i32){place(region,size,monitor).unwrap_or((monitor.x+(monitor.width as i32-size.0).max(0)/2,monitor.y+(monitor.height as i32-size.1).max(0)/2))}
+/// 录制内浮条位置
+pub fn floating_place(size:(i32,i32),monitor:Region)->(i32,i32){
+    let x=monitor.x+(monitor.width as i32-size.0).max(0)/2;
+    let y=monitor.y+MARGIN.min((monitor.height as i32-size.1).max(0));
+    (x,y)
+}
 #[cfg(test)] mod tests {use super::*;
 #[test]fn negative_screen(){let b=Region{x:-1920,y:-100,width:3840,height:1180};assert!(contained(Region{x:-1800,y:0,width:320,height:200},b));assert!(!contained(Region{x:-2000,y:0,width:320,height:200},b));}
 const MONITOR:Region=Region{x:0,y:0,width:1920,height:1080};
@@ -59,6 +65,15 @@ const MONITOR:Region=Region{x:0,y:0,width:1920,height:1080};
 #[test]fn chip_clamps_into_negative_monitor(){let monitor=Region{x:-1920,y:0,width:1920,height:1080};assert_eq!(place(Region{x:-1900,y:100,width:100,height:300},(360,64),monitor),Some((-1912,408)));}
 #[test]fn chip_hidden_when_region_covers_monitor(){assert_eq!(place(Region{x:0,y:0,width:1920,height:1080},(360,64),MONITOR),None);}
 #[test]fn fullscreen_countdown_placement(){let monitor=Region{x:-1920,y:-100,width:1920,height:1080};assert_eq!(countdown_place(monitor,(420,64),monitor),(-1170,408));}
+#[test]fn floating_controls_fit_work_area_at_multiple_scales(){
+    for scale in [1.0_f64,1.25,1.5,2.0]{
+        let monitor=Region{x:-2560,y:-100,width:2560,height:1390};
+        let size=((420.0*scale).ceil() as i32,(96.0*scale).ceil() as i32);
+        let(x,y)=floating_place(size,monitor);
+        assert_eq!(y,monitor.y+MARGIN);
+        assert!(contained(Region{x,y,width:size.0 as u32,height:size.1 as u32},monitor));
+    }
+}
 #[test]fn frame_ring_sits_outside_region(){assert_eq!(frame_rect(Region{x:-1920,y:-100,width:200,height:150},3),Region{x:-1923,y:-103,width:206,height:156});}
 #[test]fn monitor_lookup_prefers_center_then_overlap(){let monitors=[Region{x:-1920,y:0,width:1920,height:1080},Region{x:0,y:0,width:1920,height:1080}];assert_eq!(monitor_for_region(Region{x:100,y:100,width:100,height:100},&monitors),Some(monitors[1]));assert_eq!(monitor_for_region(Region{x:-1500,y:50,width:100,height:100},&monitors),Some(monitors[0]));assert_eq!(monitor_for_region(Region{x:-2400,y:50,width:200,height:100},&monitors),Some(monitors[0]));}
 #[test]fn monitor_point_lookup_hits_seam_right(){let monitors=[Region{x:-1920,y:0,width:1920,height:1080},Region{x:0,y:0,width:1920,height:1080}];assert_eq!(monitor_at((0,500),&monitors),Some(monitors[1]));assert_eq!(monitor_at((-1920,500),&monitors),Some(monitors[0]));assert_eq!(monitor_at((1920,500),&monitors),None);}

@@ -3,6 +3,11 @@ import type { AppSnapshot, SelectionContext, CaptureSources, RecordingPreview, R
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+interface FloatingControlsProof {
+  busy: boolean; controlsVisible: boolean; frameVisible: boolean;
+  controlsGeometry: { outside: boolean; excluded: boolean; position: { x: number; y: number }; outerSize: { width: number; height: number } };
+}
+
 async function checkBottomControls(outputDir: string, monitor: Region) {
   const state = () => invoke<AppSnapshot>("get_app_state");
   const windows = () => invoke<{ controlsVisible: boolean; controlsGeometry: { outside: boolean }; busy: boolean }>("ui_check_windows");
@@ -228,9 +233,27 @@ export async function runUiCheck() {
 
 async function checkCorporate(outputDir: string) {
   const state = () => invoke<AppSnapshot>("get_app_state");
-  const windows = () => invoke<{ busy: boolean; controlsVisible: boolean; frameVisible: boolean }>("ui_check_windows");
+  const windows = () => invoke<FloatingControlsProof>("ui_check_windows");
   const until = async (check: () => Promise<boolean>, message: string, timeout = 8000) => { const deadline = Date.now() + timeout; while (!(await check())) { if (Date.now() > deadline) throw new Error(message); await wait(80); } };
   const settled = () => until(async () => !(await windows()).busy, "录制未结束");
+  const operateFloatingControls = async () => {
+    await wait(400);
+    const region = (await state()).region;
+    const recording = await windows();
+    if (!region || !recording.controlsVisible || !recording.controlsGeometry.excluded || recording.controlsGeometry.outside) throw new Error(`录制内浮条不可用 ${JSON.stringify(recording)}`);
+    await invoke("ui_check_controls", { action: "pause" });
+    await until(async () => (await state()).status === "paused", "浮条暂停按钮失败");
+    await wait(200);
+    const paused = await state(); await wait(300);
+    if ((await state()).elapsedMs !== paused.elapsedMs || !(await windows()).controlsVisible) throw new Error("暂停时浮条隐藏或计时未冻结");
+    await invoke("ui_check_controls", { action: "resume" });
+    await until(async () => (await state()).status === "recording", "浮条继续按钮失败");
+    await wait(400);
+    if (!(await windows()).controlsVisible) throw new Error("继续录制后浮条隐藏");
+    await invoke("ui_check_controls", { action: "stop" });
+    await until(async () => (await state()).status === "saving" || (await state()).status === "done", "浮条停止按钮失败");
+    return { region, controls: recording.controlsGeometry };
+  };
   await settled();
   let previousIds = new Set((await state()).history.map(entry => entry.id));
   const markSession = async () => { previousIds = new Set((await state()).history.map(entry => entry.id)); };
@@ -298,13 +321,22 @@ async function checkCorporate(outputDir: string) {
   await invoke("prepare_recording", { fps: 30, outputDir });
   await until(async () => (await state()).status === "recording", "全屏未开始录制");
   await markSession();
-  if ((await windows()).controlsVisible || (await windows()).frameVisible) throw new Error("全屏内部浮层未隐藏");
-  await wait(500); await invoke("stop_recording"); await saved("fullscreen.gif");
+  if ((await windows()).frameVisible) throw new Error("全屏录制边框未隐藏");
+  const fullscreenControls = await operateFloatingControls();
+  await saved("fullscreen.gif");
   await wait(300);
   await until(async () => (await state()).region !== null, "全屏保存后丢失来源", 1500);
   await invoke("ui_check_shortcut");
   if ((await state()).captureTarget.kind !== "display" || (await state()).countdown === null) throw new Error("全屏快捷键未复用来源");
   await invoke("cancel_countdown"); await settled();
+  await invoke("set_capture_target", { target: { kind: "region" } });
+  await invoke("set_region", { region: { x: display.region.x + 8, y: display.region.y + 8, width: display.region.width - 16, height: display.region.height - 16 } });
+  await invoke("ui_check_progress", { stage: "large-region-controls" });
+  await invoke("prepare_recording", { fps: 15, outputDir, options: { fps: 15, recordCursor: false, optimizeColors: false, maxDimension: 960 } });
+  await until(async () => (await state()).status === "recording", "大选区录制未开始");
+  await markSession();
+  const largeRegionControls = await operateFloatingControls();
+  await saved("large-region.gif");
   await invoke("ui_check_target", { action: "restore" }); await wait(200);
   await invoke("set_capture_target", { target: { kind: "region" } });
   await invoke("set_region", { region: { x: 100, y: 100, width: 200, height: 150 } });
@@ -316,5 +348,5 @@ async function checkCorporate(outputDir: string) {
   await invoke("set_capture_target", { target: { kind: "window", ...target } });
   await invoke("start_recording", { fps: 30, outputDir }); await wait(300); await invoke("ui_check_target", { action: "close" });
   await until(async () => (await state()).status === "done", "关闭目标未自动保存"); await settled();
-  return { sourceCatalog: true, windowMovement: true, fixedCanvas: true, minimizePaused: true, restoreManual: true, closedSaved: true, fullscreenCancelable: true, fullscreenOverlayHidden: true, optionsLocked: true, repeatSources: true, shortcutSources: true, nativePreview: true, previewRestricted: true, fps24: true, fps30: true, optimizeColors: true };
+  return { sourceCatalog: true, windowMovement: true, fixedCanvas: true, minimizePaused: true, restoreManual: true, closedSaved: true, fullscreenCancelable: true, fullscreenControls, largeRegionControls, optionsLocked: true, repeatSources: true, shortcutSources: true, nativePreview: true, previewRestricted: true, fps24: true, fps30: true, optimizeColors: true };
 }

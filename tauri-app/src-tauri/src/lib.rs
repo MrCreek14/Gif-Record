@@ -78,13 +78,15 @@ const CHIP_W:f64=420.0;
 const CHIP_H:f64=64.0;
 const FRAME_MARGIN:i32=3;
 fn hide_recording_windows(app:&tauri::AppHandle){if let Some(w)=app.get_webview_window("controls"){let _=w.hide();}if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}}
+fn controls_safe(window:&WebviewWindow,region:Region)->bool{platform::outside(window,region)||platform::excluded(window)}
 fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
     let w=match app.get_webview_window("controls"){
         Some(w)=>w,
         None=>{let w=WebviewWindowBuilder::new(app,"controls",WebviewUrl::App("index.html?window=controls".into()))
             .title("录制控制").inner_size(CHIP_W,CHIP_H).transparent(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
-            platform::exclude(&w);w}
+            w}
     };
+    let excluded=platform::exclude(&w);
     let scale=w.scale_factor().unwrap_or(1.0);
     let has_warning=app.state::<Shared>().engine.is_busy()&&app.state::<Shared>().engine.snapshot().warning.is_some();
     let _=w.hide();
@@ -92,6 +94,7 @@ fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
     // 停靠与 GetWindowRect 的避让检查使用同一外框尺寸，包括 Windows 隐形边框。
     let outer=w.outer_size().map_err(|e|e.to_string())?;
     let size=(outer.width as i32,outer.height as i32);
+    w.set_always_on_top(true).map_err(|e|e.to_string())?;
     if let Some(monitor)=selection::monitor_for_region(region,&platform::monitors()){
         if let Some((x,y))=selection::place(region,size,monitor){
             w.set_position(PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
@@ -99,8 +102,9 @@ fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
             w.outer_position().map_err(|e|e.to_string())?;
             if platform::outside(&w,region){w.show().map_err(|e|e.to_string())?;if platform::outside(&w,region){return Ok(());}let _=w.hide();}
         }
-        if app.state::<Shared>().settings.lock().unwrap().countdown.is_some(){
-            let (x,y)=selection::countdown_place(region,size,monitor);
+        let countdown=app.state::<Shared>().settings.lock().unwrap().countdown.is_some();
+        if countdown||excluded{
+            let (x,y)=if countdown{selection::countdown_place(region,size,monitor)}else{selection::floating_place(size,monitor)};
             w.set_position(PhysicalPosition::new(x,y)).map_err(|e|e.to_string())?;
             w.show().map_err(|e|e.to_string())?;
         }
@@ -131,13 +135,13 @@ fn begin_reserved(app:&tauri::AppHandle,fps:u32,output:String,windows_ready:bool
     if state.exiting.load(Ordering::SeqCst){return Err("应用正在退出".into());}
     let (region,target,options)={let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先确认选区".into());}let r=ready_region(&settings)?;settings.region=Some(r);settings.options.fps=fps;settings.fps=fps;settings.output=PathBuf::from(&output);settings.pending=false;(r,settings.target.clone(),settings.options)};
     state.commit_saved();
+    if let Err(error)=show_controls(app,region){hide_recording_windows(app);restore(app);return Err(format!("控制窗口初始化失败 {error}"));}
     if !windows_ready {
-        if let Err(error)=show_controls(app,region){hide_recording_windows(app);restore(app);return Err(format!("控制窗口初始化失败 {error}"));}
         if let Err(error)=show_frame(app,region){if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}state.settings.lock().unwrap().warning=Some(format!("录制范围提示初始化失败 {error}"));}
     }
     if state.exiting.load(Ordering::SeqCst){hide_recording_windows(app);restore(app);return Err("应用正在退出".into());}
     if let Some(w)=app.get_webview_window("main"){let _=w.hide();}
-    if let Some(w)=app.get_webview_window("controls"){if !platform::outside(&w,region){let _=w.hide();}}
+    if let Some(w)=app.get_webview_window("controls"){if !controls_safe(&w,region){let _=w.hide();}}
     if matches!(target,CaptureTarget::Display{..}){if let Some(w)=app.get_webview_window("frame"){let _=w.hide();}}
     unsafe{windows_sys::Win32::Graphics::Dwm::DwmFlush();}
     if let Err(error)=state.engine.start_with_options(region,target,options,&PathBuf::from(output)){hide_recording_windows(app);restore(app);return Err(error);}state.session_active.store(true,Ordering::SeqCst);publish(app);Ok(())
@@ -335,10 +339,16 @@ fn request_exit(app:&tauri::AppHandle){
     let state=app.state::<Shared>();let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;
     let invalid=dir.join("blocked-output");std::fs::write(&invalid,b"test").map_err(|e|e.to_string())?;
     let controls=app.get_webview_window("controls");let region=state.snapshot().region;
-    let geometry=controls.as_ref().map(|w|serde_json::json!({"innerSize":w.inner_size().ok(),"outerSize":w.outer_size().ok(),"position":w.outer_position().ok(),"scaleFactor":w.scale_factor().ok(),"outside":region.is_some_and(|r|platform::outside(w,r))}));
+    let geometry=controls.as_ref().map(|w|serde_json::json!({"innerSize":w.inner_size().ok(),"outerSize":w.outer_size().ok(),"position":w.outer_position().ok(),"scaleFactor":w.scale_factor().ok(),"outside":region.is_some_and(|r|platform::outside(w,r)),"excluded":platform::excluded(w)}));
     Ok(serde_json::json!({"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":controls.is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsGeometry":geometry,"workAreas":platform::monitors(),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))
 }
 #[tauri::command] fn ui_check_progress(stage:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;std::fs::write(dir.join("progress.txt"),stage).map_err(|e|e.to_string())}
+#[tauri::command] fn ui_check_controls(action:String,app:tauri::AppHandle)->Result<(),String>{
+    if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}
+    let label=match action.as_str(){"pause"=>"暂停录制","resume"=>"继续录制","stop"=>"停止并保存",_=>return Err("未知控制操作".into())};
+    let window=app.get_webview_window("controls").ok_or("控制条不存在")?;
+    window.eval(&format!("document.querySelector('button[aria-label=\"{label}\"]')?.click()" )).map_err(|e|e.to_string())
+}
 #[tauri::command] async fn ui_check_shortcut(app:tauri::AppHandle)->Result<(),String>{
     if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}start_shortcut(&app)
 }
@@ -366,7 +376,7 @@ fn request_exit(app:&tauri::AppHandle){
 }
 #[tauri::command] fn ui_check_named_artifact(id:String,name:String,state:State<Shared>)->Result<(),String>{
     let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;
-    if !["window.gif","fullscreen.gif","cursor-on.gif","cursor-off.gif","optimized.gif","default.gif"].contains(&name.as_str()){return Err("未知验收文件".into());}
+    if !["window.gif","fullscreen.gif","large-region.gif","cursor-on.gif","cursor-off.gif","optimized.gif","default.gif"].contains(&name.as_str()){return Err("未知验收文件".into());}
     let source=std::fs::canonicalize(state.settings.lock().unwrap().history.resolve(&id)?).map_err(|e|e.to_string())?;
     if !source.starts_with(std::fs::canonicalize(dir).map_err(|e|e.to_string())?){return Err("不在测试目录".into());}
     std::fs::copy(source,dir.join(name)).map_err(|e|e.to_string())?;Ok(())
@@ -377,7 +387,7 @@ pub fn run(){
     let mut context=tauri::generate_context!();
     if std::env::args().nth(1).is_some_and(|v|v=="--ui-check"){context.config_mut().app.windows[0].url=WebviewUrl::App("index.html?ui-check=true".into());}
     let app=tauri::Builder::default().plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,get_trim_session,get_trim_frame,start_trim_thumbnails,cancel_trim_thumbnails,preview_trim,save_trim,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
+        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,get_trim_session,get_trim_frame,start_trim_thumbnails,cancel_trim_thumbnails,preview_trim,save_trim,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_controls,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
         .setup(|app|{
             let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();
             let legacy=if parent.file_name().is_some_and(|v|v=="dist-tauri"){parent.parent().unwrap().join("dist")}else{PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist")};
@@ -407,7 +417,7 @@ pub fn run(){
                         let relayout=current.controls_relayout.swap(false,Ordering::SeqCst)&&(current.engine.is_busy()||countdown.is_some());
                         if let Some(region)=region{
                             if changed||warning_changed||relayout{let _=show_controls(&check,region);if changed&&!display{let _=show_frame(&check,region);}}
-                            if countdown.is_none(){if let Some(w)=check.get_webview_window("controls"){if w.is_visible().unwrap_or(false)&&!platform::outside(&w,region){let _=w.hide();}}}
+                            if countdown.is_none(){if let Some(w)=check.get_webview_window("controls"){if w.is_visible().unwrap_or(false)&&!controls_safe(&w,region){let _=w.hide();}}}
                         }
                     });publish(&ticker);
                 }

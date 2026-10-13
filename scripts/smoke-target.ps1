@@ -19,10 +19,16 @@ $form.ClientSize = New-Object System.Drawing.Size(200,150)
 $form.TopMost = $true
 $form.Text = 'LightGif Smoke Target'
 $form.BackColor = [System.Drawing.Color]::White
+$band = New-Object System.Windows.Forms.Panel
+$band.Dock = 'Top'
+$band.Height = 80
+$band.BackColor = [System.Drawing.Color]::DarkOrange
+$form.Controls.Add($band)
 $bar = New-Object System.Windows.Forms.Panel
 $bar.Size = New-Object System.Drawing.Size(40,120)
 $bar.BackColor = [System.Drawing.Color]::RoyalBlue
 $form.Controls.Add($bar)
+$bar.BringToFront()
 $form.Add_Shown({
     if ($ReadyFile) {
         $origin = $form.PointToScreen([System.Drawing.Point]::Empty)

@@ -49,16 +49,19 @@ if ($DesktopSmoke) {
         $report = Get-Content -LiteralPath (Join-Path $output 'ipc-check.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         if (!$report.ok) { throw $report.error }
         if ($report.bottomControls.Count -ne 2) { throw 'Missing bottom controls regression checks' }
-        $required = @('sourceCatalog','windowMovement','fixedCanvas','minimizePaused','restoreManual','closedSaved','fullscreenCancelable','fullscreenOverlayHidden','optionsLocked','repeatSources','shortcutSources','nativePreview','previewRestricted','fps24','fps30','optimizeColors')
+        $required = @('sourceCatalog','windowMovement','fixedCanvas','minimizePaused','restoreManual','closedSaved','fullscreenCancelable','optionsLocked','repeatSources','shortcutSources','nativePreview','previewRestricted','fps24','fps30','optimizeColors')
         foreach ($flag in $required) {
             if ($report.corporate.$flag -ne $true) { throw "Missing check $flag" }
         }
-        $report | ConvertTo-Json
+        foreach ($proof in @('fullscreenControls','largeRegionControls')) {
+            if ($report.corporate.$proof.controls.excluded -ne $true -or $report.corporate.$proof.controls.outside -ne $false) { throw "Missing floating controls check $proof" }
+        }
+        $report | ConvertTo-Json -Depth 10
         # GIF 帧延迟按 10ms 量化，允许一帧（15fps≈67ms）量级的累计误差
         $minimum = [Math]::Max(0, [int]$report.elapsedMs - 80)
         $maximum = [int]$report.elapsedMs + 80
         Invoke-Check python @((Join-Path $PSScriptRoot 'decode_gif.py'),(Join-Path $output 'ipc-smoke.gif'),'--min-frames','15','--loop','0','--min-total-ms',"$minimum",'--max-total-ms',"$maximum",'--require-change') 'decode.log'
-        foreach ($name in @('window','fullscreen','default','optimized')) {
+        foreach ($name in @('window','fullscreen','large-region','default','optimized')) {
             Invoke-Check python @((Join-Path $PSScriptRoot 'decode_gif.py'),(Join-Path $output "$name.gif"),'--min-frames','2','--loop','0','--require-change') "$name-decode.log"
         }
         Invoke-Check python @('-X','utf8',(Join-Path $PSScriptRoot 'verify_corporate_gifs.py'),$output) 'corporate-pixels.log'
