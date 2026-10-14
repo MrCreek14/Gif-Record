@@ -1,6 +1,6 @@
 use crate::model::{HistoryEntry,RecordingPreview};
 use base64::Engine;
-use std::{fs, io::Cursor, path::{Path,PathBuf}, collections::HashSet};
+use std::{fs, io::Cursor, path::{Path,PathBuf}, collections::{HashMap,HashSet}};
 
 pub struct HistoryStore { path: PathBuf, pub entries: Vec<HistoryEntry> }
 impl HistoryStore {
@@ -34,6 +34,34 @@ impl HistoryStore {
     pub fn add(&mut self, path: &Path, duration: u64) -> Result<(),String> {
         let entry = make_entry(path,duration).ok_or("无法读取录制文件")?;
         self.entries.retain(|e| !e.path.eq_ignore_ascii_case(&entry.path)); self.entries.insert(0,entry); self.save()
+    }
+    /// 同步目录文件
+    pub fn refresh(&mut self, output:&Path)->Result<(),String> {
+        let before=self.entries.len();
+        self.entries.retain(|e|Path::new(&e.path).is_file());
+        let mut changed=before!=self.entries.len();
+        let mut positions:HashMap<String,usize>=self.entries.iter().enumerate().map(|(i,e)|(e.path.to_lowercase(),i)).collect();
+        if let Ok(files)=fs::read_dir(output) {
+            for file in files.flatten() {
+                let Some(mut entry)=make_entry(&file.path(),0) else{continue;};
+                let key=entry.path.to_lowercase();
+                if let Some(&index)=positions.get(&key) {
+                    let existing=&self.entries[index];
+                    if existing.bytes==entry.bytes&&existing.created_at==entry.created_at&&existing.name==entry.name{continue;}
+                    entry.id=existing.id.clone();
+                    self.entries[index]=entry;
+                }else{
+                    positions.insert(key,self.entries.len());
+                    self.entries.push(entry);
+                }
+                changed=true;
+            }
+        }
+        if changed {
+            self.entries.sort_by(|a,b|b.created_at.cmp(&a.created_at));
+            self.save()?;
+        }
+        Ok(())
     }
     pub fn resolve(&self, id: &str) -> Result<PathBuf,String> {
         self.entries.iter().find(|e|e.id == id).map(|e|PathBuf::from(&e.path)).ok_or("录制记录已不存在".into())
@@ -74,6 +102,7 @@ impl HistoryStore {
 fn make_entry(path:&Path,duration:u64)->Option<HistoryEntry> {
     if !path.extension()?.eq_ignore_ascii_case("gif") { return None; }
     let path=fs::canonicalize(path).ok()?; let metadata=fs::metadata(&path).ok()?;
+    if !metadata.is_file(){return None;}
     let clean=display_path(&path.to_string_lossy());
     let mut hash=14695981039346656037u64; for b in clean.to_lowercase().bytes(){hash^=u64::from(b);hash=hash.wrapping_mul(1099511628211);}
     let date: chrono::DateTime<chrono::Utc> = metadata.modified().ok()?.into();
@@ -95,6 +124,57 @@ fn thumbnail(path:&Path)->Option<String> {
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn refresh_imports_gifs_and_preserves_history(){
+        let dir=std::env::temp_dir().join(format!("lightgif-scan-{}",std::process::id()));
+        let output=dir.join("recordings");fs::create_dir_all(&output).unwrap();
+        let original=output.join("recorded.gif");fs::write(&original,b"GIF89a").unwrap();
+        let external=dir.join("outside.gif");fs::write(&external,b"GIF89a").unwrap();
+        let index=dir.join("history.json");let legacy=dir.join("missing");
+        let mut store=HistoryStore::load(index.clone(),&legacy);
+        store.add(&original,120).unwrap();store.add(&external,80).unwrap();
+        let recorded_id=store.entries.iter().find(|e|e.duration_ms==120).unwrap().id.clone();
+        let imported=output.join("imported.GiF");
+        let mut stream=crate::recorder::GifStream::new(Vec::new(),4,3).unwrap();
+        stream.push(crate::palette::quantize_bgra(&[0;48],4,3,false).unwrap(),0).unwrap();
+        fs::write(&imported,stream.finish(100).unwrap()).unwrap();
+        fs::write(output.join("ignored.txt"),b"text").unwrap();
+        fs::write(output.join("unfinished.gif.tmp"),b"GIF89a").unwrap();
+        fs::create_dir(output.join("folder.gif")).unwrap();
+        fs::create_dir(output.join("nested")).unwrap();fs::write(output.join("nested/hidden.gif"),b"GIF89a").unwrap();
+        store.refresh(&output).unwrap();
+        assert_eq!(store.entries.len(),3);
+        assert_eq!(store.entries.iter().find(|e|e.id==recorded_id).unwrap().duration_ms,120);
+        assert!(store.entries.windows(2).all(|pair|pair[0].created_at>=pair[1].created_at));
+        let entry=store.entries.iter().find(|e|e.name=="imported.GiF").unwrap();
+        assert!(entry.thumbnail.is_none());assert_eq!(store.preview(&entry.id).unwrap().width,4);
+        assert!(store.thumbnail(&entry.id).unwrap().is_some());
+        let saved=fs::metadata(&index).unwrap().modified().unwrap();
+        store.refresh(&output).unwrap();assert_eq!(store.entries.len(),3);
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(),saved);
+        assert_eq!(HistoryStore::load(index,&legacy).entries.len(),3);
+        store.rename(&recorded_id,"renamed").unwrap();store.refresh(&output).unwrap();
+        let renamed=store.entries.iter().find(|e|e.id==recorded_id).unwrap();
+        assert_eq!(renamed.name,"renamed.gif");assert_eq!(renamed.duration_ms,120);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test] fn refresh_tracks_replaced_renamed_and_removed_files(){
+        let dir=std::env::temp_dir().join(format!("lightgif-rescan-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("original.gif");fs::write(&path,b"GIF89a").unwrap();
+        let mut store=HistoryStore::load(dir.join("history.json"),&dir.join("missing"));store.add(&path,120).unwrap();
+        fs::write(&path,b"GIF89a-changed").unwrap();store.refresh(&dir).unwrap();
+        assert_eq!(store.entries.len(),1);assert_eq!(store.entries[0].bytes,14);assert_eq!(store.entries[0].duration_ms,0);
+        let renamed=dir.join("renamed.gif");fs::rename(&path,&renamed).unwrap();store.refresh(&dir).unwrap();
+        assert_eq!(store.entries.len(),1);assert_eq!(store.entries[0].name,"renamed.gif");
+        fs::remove_file(renamed).unwrap();store.refresh(&dir).unwrap();assert!(store.entries.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test] fn refresh_accepts_directory_created_later(){
+        let dir=std::env::temp_dir().join(format!("lightgif-late-scan-{}",std::process::id()));
+        let output=dir.join("recordings");let mut store=HistoryStore::load(dir.join("history.json"),&dir.join("missing"));
+        store.refresh(&output).unwrap();assert!(store.entries.is_empty());
+        fs::create_dir_all(&output).unwrap();fs::write(output.join("later.gif"),b"GIF89a").unwrap();
+        store.refresh(&output).unwrap();assert_eq!(store.entries.len(),1);fs::remove_dir_all(dir).unwrap();
+    }
     #[test] fn preview_requires_registered_existing_gif(){
         let dir=std::env::temp_dir().join(format!("lightgif-preview-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
         let path=dir.join("test.gif");let mut stream=crate::recorder::GifStream::new(Vec::new(),4,3).unwrap();stream.push(crate::palette::quantize_bgra(&[0;48],4,3,false).unwrap(),0).unwrap();fs::write(&path,stream.finish(100).unwrap()).unwrap();

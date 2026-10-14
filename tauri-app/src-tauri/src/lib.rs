@@ -11,7 +11,7 @@ pub mod benchmark;
 mod trim;
 mod trim_thumbnails;
 
-use std::{path::{Path,PathBuf}, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, time::Duration};
+use std::{path::{Path,PathBuf}, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, time::{Duration,Instant}};
 use tauri::{Emitter,Manager,State,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,PhysicalSize};
 use model::{AppSnapshot,Region,SelectionContext,CaptureTarget,RecordingOptions,CaptureSources};
 use capture_targets::TargetState;
@@ -39,6 +39,13 @@ impl DesktopState {
     fn workers_busy(&self)->bool{self.starting.load(Ordering::SeqCst)||self.engine.is_busy()}
     fn busy(&self)->bool{self.workers_busy()||self.session_active.load(Ordering::SeqCst)}
     fn commit_saved(&self){let mut settings=self.settings.lock().unwrap();if let Some(result)=self.engine.take_result(){if let Err(error)=settings.history.add(&result.path,result.duration_ms){settings.warning=Some(format!("最近记录保存失败 {error}"));}}}
+    /// 同步最近记录
+    fn refresh_history(&self){
+        let Ok(_lifecycle)=self.lifecycle.try_lock() else{return;};
+        if self.busy(){return;}
+        let mut settings=self.settings.lock().unwrap();let output=settings.output.clone();
+        if let Err(error)=settings.history.refresh(&output){settings.warning=Some(format!("最近记录保存失败 {error}"));}
+    }
 }
 struct StartingGuard(Shared);
 impl Drop for StartingGuard{fn drop(&mut self){self.0.starting.store(false,Ordering::SeqCst);}}
@@ -276,7 +283,7 @@ fn request_exit(app:&tauri::AppHandle){
     use tauri_plugin_dialog::DialogExt;
     {let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy()||state.settings.lock().unwrap().selecting{return Err("录制中无法更改目录".into());}}
     let picker=app.clone();let selected=tauri::async_runtime::spawn_blocking(move||picker.dialog().file().blocking_pick_folder()).await.map_err(|e|e.to_string())?;
-    if let Some(selected)=selected {let path=selected.into_path().map_err(|e|e.to_string())?;let state=app.state::<Shared>();let _lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy(){return Err("录制中无法更改目录".into());}{let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}settings.output=path.clone();}publish(&app);return Ok(Some(path.to_string_lossy().into()));}Ok(None)
+    if let Some(selected)=selected {let path=selected.into_path().map_err(|e|e.to_string())?;let state=app.state::<Shared>();let lifecycle=state.lifecycle.try_lock().map_err(|_|"录制正在切换")?;if state.busy(){return Err("录制中无法更改目录".into());}{let mut settings=state.settings.lock().unwrap();if settings.selecting{return Err("请先完成选区".into());}settings.output=path.clone();}drop(lifecycle);state.refresh_history();publish(&app);return Ok(Some(path.to_string_lossy().into()));}Ok(None)
 }
 #[tauri::command] fn open_recording(id:String,state:State<Shared>)->Result<(),String>{let path=state.settings.lock().unwrap().history.resolve(&id)?;platform::open(&path,false)}
 #[tauri::command] fn reveal_recording(id:String,state:State<Shared>)->Result<(),String>{let path=state.settings.lock().unwrap().history.resolve(&id)?;platform::open(&path,true)}
@@ -402,13 +409,16 @@ pub fn run(){
             let import=if check_dir.is_some(){legacy.join("no-import")}else{legacy.clone()};
             let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone(),trim_jobs:trim_thumbnails::ThumbnailJobs::default()});
             app.manage(state.clone());
+            state.refresh_history();
             if let Some(dir)=&check_dir{if let Some(main)=app.get_webview_window("main"){std::fs::write(dir.join("boot-url.txt"),main.url()?.as_str())?;}}
             use tauri::{menu::MenuBuilder,tray::TrayIconBuilder};
             let menu=MenuBuilder::new(app).text("show","显示主窗口").text("pause","暂停 / 继续").text("stop","停止并保存").separator().text("quit","退出").build()?;
             TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("GIF录制").menu(&menu).on_menu_event(|app,event|match event.id().as_ref(){"show"=>restore(app),"pause"=>pause_toggle(app),"stop"=>{let _=app.state::<Shared>().engine.stop();publish(app);},"quit"=>request_exit(app),_=>{}}).build(app)?;
             let ticker=app.handle().clone();std::thread::spawn(move||{
+                let mut history_scan=Instant::now();
                 loop {std::thread::sleep(Duration::from_millis(200));if state.exiting.load(Ordering::SeqCst){break;}
                     state.commit_saved();
+                    if history_scan.elapsed()>=Duration::from_secs(2){state.refresh_history();history_scan=Instant::now();}
                     let busy=state.workers_busy();
                     if !busy&&state.session_active.load(Ordering::SeqCst) {let ui=ticker.clone();let _=ticker.run_on_main_thread(move||{let current=ui.state::<Shared>();let Ok(_lifecycle)=current.lifecycle.try_lock() else{return;};if current.workers_busy()||!current.session_active.load(Ordering::SeqCst){return;}hide_recording_windows(&ui);let settled=current.engine.snapshot().status;{let mut settings=current.settings.lock().unwrap();if settled=="done"&&settings.target==CaptureTarget::Region{settings.region=None;}settings.pending=false;}reset_overlay(&ui);restore(&ui);current.session_active.store(false,Ordering::SeqCst);});}
                     let check=ticker.clone();let _=ticker.run_on_main_thread(move||{
@@ -459,6 +469,19 @@ mod tests {
             output:root.clone(),fps:10,history:HistoryStore::load(root.join("history.json"),&root),
             warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false,
         }),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:None,trim_jobs:trim_thumbnails::ThumbnailJobs::default()})
+    }
+    #[test]
+    fn history_refresh_waits_for_idle(){
+        let state=state();let root=std::env::temp_dir().join(format!("lightgif-idle-history-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        {let mut settings=state.settings.lock().unwrap();settings.output=root.clone();settings.history=HistoryStore::load(root.join("history.json"),&root.join("missing"));}
+        std::fs::write(root.join("imported.gif"),b"GIF89a").unwrap();
+        state.starting.store(true,Ordering::SeqCst);state.refresh_history();assert!(state.snapshot().history.is_empty());
+        state.starting.store(false,Ordering::SeqCst);state.refresh_history();assert_eq!(state.snapshot().history.len(),1);
+        std::fs::write(root.join("second.gif"),b"GIF89a").unwrap();
+        state.session_active.store(true,Ordering::SeqCst);state.refresh_history();assert_eq!(state.snapshot().history.len(),1);
+        state.session_active.store(false,Ordering::SeqCst);state.refresh_history();assert_eq!(state.snapshot().history.len(),2);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn countdown_reservation_obeys_lifecycle(){
