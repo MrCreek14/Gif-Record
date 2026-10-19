@@ -12,6 +12,7 @@ import { TitleBar } from "./components/TitleBar";
 import { WorkbenchFooter } from "./components/WorkbenchFooter";
 import { RecordingPreview } from "./components/RecordingPreview";
 import { Panel } from "./components/ui";
+import { SettingsDialog, CloseDialog } from "./components/AppDialogs";
 
 export default function App() {
   const bridge = useMemo(() => getBridge(), []);
@@ -21,6 +22,7 @@ export default function App() {
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState<string | null>(null), [feedback, setFeedback] = useState<string | null>(null);
   const [preview, setPreview] = useState<HistoryEntry | null>(null);
   const [trimEntry, setTrimEntry] = useState<HistoryEntry | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const snapshotRef = useRef(snapshot), working = useRef(false);
   snapshotRef.current = snapshot;
   useEffect(() => {
@@ -54,7 +56,9 @@ export default function App() {
   const locked = busy || !!controls?.locked || snapshot?.status === "recording" || snapshot?.status === "paused";
   const error = notice ?? snapshot?.error;
   return <div className="flex h-full min-h-0 flex-col bg-slate-50 text-slate-800">
-    <TitleBar snapshot={snapshot} isPreview={bridge.isPreview} />
+    <TitleBar snapshot={snapshot} isPreview={bridge.isPreview} onSettings={() => setSettingsOpen(true)}
+      onMinimize={() => void guarded(() => bridge.minimizeMain(), "最小化失败")}
+      onClose={() => void guarded(() => bridge.requestMainClose(), "关闭失败")} />
     {snapshot && controls ? <>
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-5">
         {(error || snapshot.shortcutWarning || snapshot.recordingWarning) && <div role="alert" className="flex shrink-0 items-start gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs leading-5 text-slate-700">
@@ -99,6 +103,7 @@ export default function App() {
                 onDelete={id => guarded(() => bridge.deleteRecording(id), "删除失败")}
                 onRename={(id, name) => guarded(() => bridge.renameRecording(id, name), "重命名失败")}
                 onCopyPath={id => guarded(async () => { await bridge.copyRecordingPath(id); setFeedback("文件路径已复制"); }, "复制失败")}
+                onCopyFile={id => guarded(async () => { await bridge.copyRecordingFile(id); setFeedback("GIF 文件已复制，可粘贴到目标位置"); }, "复制失败")}
                 onTrim={setTrimEntry} />
             </div>
             <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
@@ -125,5 +130,7 @@ export default function App() {
       bridge={bridge}
       onClose={() => setTrimEntry(null)}
       onSaved={(saved) => setFeedback(`已保存 ${saved.name}`)} />
+    {snapshot && settingsOpen && !snapshot.closeRequested && <SettingsDialog preferences={snapshot.appPreferences} onSave={value => bridge.setAppPreferences(value)} onClose={() => setSettingsOpen(false)} />}
+    {snapshot?.closeRequested && <CloseDialog onChoose={(action, remember) => bridge.resolveMainClose(action, remember)} recording={locked} />}
   </div>;
 }

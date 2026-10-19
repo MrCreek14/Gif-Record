@@ -3,6 +3,7 @@ mod capture_targets;
 mod clipboard;
 mod platform;
 mod history;
+mod preferences;
 mod selection;
 pub mod capture;
 pub mod palette;
@@ -17,8 +18,9 @@ use model::{AppSnapshot,Region,SelectionContext,CaptureTarget,RecordingOptions,C
 use capture_targets::TargetState;
 use recorder::Recorder;
 use history::HistoryStore;
+use preferences::{AppPreferences,CloseAction,PreferencesStore};
 
-struct Settings { control_warning:Option<String>, target:CaptureTarget, options:RecordingOptions, options_store:PathBuf, region:Option<Region>, last_region:Option<Region>, region_store:PathBuf, output:PathBuf, fps:u32, history:HistoryStore, warning:Option<String>, selecting:bool, pending:bool, moving:bool, countdown:Option<u32>, cancelled:bool }
+struct Settings { preferences:PreferencesStore, close_requested:bool, control_warning:Option<String>, target:CaptureTarget, options:RecordingOptions, options_store:PathBuf, region:Option<Region>, last_region:Option<Region>, region_store:PathBuf, output:PathBuf, fps:u32, history:HistoryStore, warning:Option<String>, selecting:bool, pending:bool, moving:bool, countdown:Option<u32>, cancelled:bool }
 struct DesktopState { engine:Recorder, settings:Mutex<Settings>, lifecycle:Mutex<()>, exiting:AtomicBool, starting:AtomicBool, session_active:AtomicBool, controls_relayout:AtomicBool, check_dir:Option<PathBuf>, trim_jobs:trim_thumbnails::ThumbnailJobs }
 type Shared = Arc<DesktopState>;
 impl DesktopState {
@@ -34,7 +36,7 @@ impl DesktopState {
         let mut recording=self.engine.snapshot(); let settings=self.settings.lock().unwrap();
         if recording.status=="done"&&self.session_active.load(Ordering::SeqCst){recording.status="saving".into();}
         let region=if self.engine.is_busy(){recording.region.or(settings.region)}else{settings.region};
-        AppSnapshot{capture_target:settings.target.clone(),recording_options:settings.options,output_size:if self.engine.is_busy(){recording.output_size}else{region.map(|r|capture::output_size(r,settings.options.max_dimension))},recording_warning:if self.engine.is_busy(){recording.warning}else{None},status:recording.status,region,last_region:settings.last_region,output_dir:settings.output.to_string_lossy().into(),fps:settings.fps,elapsed_ms:recording.elapsed_ms,frames:recording.frames,dropped_frames:recording.dropped_frames,error:recording.error,history:settings.history.entries.clone(),shortcut_warning:settings.warning.clone(),pending_start:settings.pending,countdown:settings.countdown}
+        AppSnapshot{app_preferences:settings.preferences.value,close_requested:settings.close_requested,capture_target:settings.target.clone(),recording_options:settings.options,output_size:if self.engine.is_busy(){recording.output_size}else{region.map(|r|capture::output_size(r,settings.options.max_dimension))},recording_warning:if self.engine.is_busy(){recording.warning}else{None},status:recording.status,region,last_region:settings.last_region,output_dir:settings.output.to_string_lossy().into(),fps:settings.fps,elapsed_ms:recording.elapsed_ms,frames:recording.frames,dropped_frames:recording.dropped_frames,error:recording.error,history:settings.history.entries.clone(),shortcut_warning:settings.warning.clone(),pending_start:settings.pending,countdown:settings.countdown}
     }
     fn workers_busy(&self)->bool{self.starting.load(Ordering::SeqCst)||self.engine.is_busy()}
     fn busy(&self)->bool{self.workers_busy()||self.session_active.load(Ordering::SeqCst)}
@@ -56,7 +58,7 @@ fn save_options(settings:&Settings){if let Some(parent)=settings.options_store.p
 fn apply_options(settings:&mut Settings,options:Option<RecordingOptions>,fps:Option<u32>)->Result<(),String>{let mut next=options.unwrap_or(settings.options);if options.is_none(){if let Some(fps)=fps{next.fps=fps;}}next.validate()?;settings.options=next;settings.fps=next.fps;save_options(settings);Ok(())}
 fn ready_region(settings:&Settings)->Result<Region,String>{match capture_targets::resolve_target(&settings.target,settings.region)?{TargetState::Ready(region)=>Ok(region),TargetState::Minimized=>Err("请先恢复目标窗口".into()),TargetState::Closed=>Err("目标窗口已关闭，请重新选择".into())}}
 fn publish(app:&tauri::AppHandle){let s=app.state::<Shared>();let _=app.emit("app-state",s.snapshot());}
-fn restore(app:&tauri::AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.show();let _=w.set_focus();}}
+fn restore(app:&tauri::AppHandle){if let Some(w)=app.get_webview_window("main"){let _=w.unminimize();let _=w.show();let _=w.set_focus();}}
 fn reset_overlay(app:&tauri::AppHandle){let state=app.state::<Shared>();{let mut settings=state.settings.lock().unwrap();settings.selecting=false;settings.moving=false;}if let Some(w)=app.get_webview_window("selector"){let _=w.hide();}}
 fn end_selection(app:&tauri::AppHandle){reset_overlay(app);restore(app);}
 fn show_selector(app:&tauri::AppHandle,auto_start:bool,moving:bool,fps:Option<u32>)->Result<(),String>{
@@ -202,6 +204,27 @@ fn request_exit(app:&tauri::AppHandle){
     std::thread::spawn(move||{while state.starting.load(Ordering::SeqCst){std::thread::sleep(Duration::from_millis(20));}let _=state.engine.stop();while state.workers_busy(){std::thread::sleep(Duration::from_millis(20));}state.commit_saved();handle.exit(0);});
 }
 
+#[tauri::command] fn set_app_preferences(preferences:AppPreferences,app:tauri::AppHandle)->Result<(),String>{
+    app.state::<Shared>().settings.lock().unwrap().preferences.update(preferences)?;publish(&app);Ok(())
+}
+#[tauri::command] fn minimize_main(app:tauri::AppHandle)->Result<(),String>{
+    let tray=app.state::<Shared>().settings.lock().unwrap().preferences.value.minimize_to_tray;
+    if let Some(window)=app.get_webview_window("main"){if tray{window.hide()}else{window.minimize()}.map_err(|e|e.to_string())?;}Ok(())
+}
+#[tauri::command] fn request_main_close(app:tauri::AppHandle){
+    let action={let state=app.state::<Shared>();let mut settings=state.settings.lock().unwrap();let action=settings.preferences.value.close_action;if action==CloseAction::Ask{settings.close_requested=true;}action};
+    match action{CloseAction::Ask=>{restore(&app);publish(&app);},CloseAction::Tray=>{if let Some(window)=app.get_webview_window("main"){let _=window.hide();}},CloseAction::Exit=>request_exit(&app)}
+}
+#[tauri::command] fn resolve_main_close(action:Option<CloseAction>,remember:bool,app:tauri::AppHandle)->Result<(),String>{
+    if action==Some(CloseAction::Ask){return Err("请选择退出或最小化到托盘".into());}
+    {let state=app.state::<Shared>();let mut settings=state.settings.lock().unwrap();
+        if remember{if let Some(action)=action{let value=AppPreferences{close_action:action,..settings.preferences.value};settings.preferences.update(value)?;}}
+        settings.close_requested=false;
+    }
+    publish(&app);
+    match action{Some(CloseAction::Exit)=>request_exit(&app),Some(CloseAction::Tray)=>{if let Some(window)=app.get_webview_window("main"){window.hide().map_err(|e|e.to_string())?;}},_=>{}}
+    Ok(())
+}
 #[tauri::command] fn get_app_state(state:State<Shared>)->AppSnapshot{state.settings.lock().unwrap().history.prune();state.snapshot()}
 #[tauri::command] fn get_capture_sources(app:tauri::AppHandle)->Result<CaptureSources,String>{capture_targets::list_sources(&app)}
 #[tauri::command] fn set_capture_target(target:CaptureTarget,app:tauri::AppHandle)->Result<(),String>{
@@ -270,6 +293,11 @@ fn request_exit(app:&tauri::AppHandle){
     let path=app.state::<Shared>().settings.lock().unwrap().history.resolve(&id)?;if !path.is_file(){return Err("文件已不存在".into());}
     let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|e|e.to_string())?;
     clipboard::copy_text(&path.to_string_lossy(),owner.0 as _)
+}
+#[tauri::command] fn copy_recording_file(id:String,app:tauri::AppHandle)->Result<(),String>{
+    let path=app.state::<Shared>().settings.lock().unwrap().history.resolve(&id)?;if !path.is_file(){return Err("文件已不存在".into());}
+    let owner=app.get_webview_window("main").ok_or("主窗口不可用")?.hwnd().map_err(|e|e.to_string())?;
+    clipboard::copy_file(&path,owner.0 as _)
 }
 #[tauri::command] fn open_output_dir(state:State<Shared>)->Result<(),String>{platform::open_directory(&state.settings.lock().unwrap().output)}
 #[tauri::command] fn rename_recording(id:String,name:String,app:tauri::AppHandle)->Result<(),String>{{let state=app.state::<Shared>();state.settings.lock().unwrap().history.rename(&id,&name)?;}publish(&app);Ok(())}
@@ -347,9 +375,13 @@ fn request_exit(app:&tauri::AppHandle){
     let invalid=dir.join("blocked-output");std::fs::write(&invalid,b"test").map_err(|e|e.to_string())?;
     let controls=app.get_webview_window("controls");let region=state.snapshot().region;
     let geometry=controls.as_ref().map(|w|serde_json::json!({"innerSize":w.inner_size().ok(),"outerSize":w.outer_size().ok(),"position":w.outer_position().ok(),"scaleFactor":w.scale_factor().ok(),"outside":region.is_some_and(|r|platform::outside(w,r)),"excluded":platform::excluded(w)}));
-    Ok(serde_json::json!({"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":controls.is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsGeometry":geometry,"workAreas":platform::monitors(),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))
+    Ok(serde_json::json!({"mainMinimized":app.get_webview_window("main").is_some_and(|w|w.is_minimized().unwrap_or(false)),"mainVisible":app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)),"frameVisible":app.get_webview_window("frame").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsVisible":controls.is_some_and(|w|w.is_visible().unwrap_or(false)),"selectorVisible":app.get_webview_window("selector").is_some_and(|w|w.is_visible().unwrap_or(false)),"controlsGeometry":geometry,"workAreas":platform::monitors(),"invalidOutput":invalid.to_string_lossy(),"busy":state.busy()}))
 }
 #[tauri::command] fn ui_check_progress(stage:String,state:State<Shared>)->Result<(),String>{let dir=state.check_dir.as_ref().ok_or("验证模式未启用")?;std::fs::write(dir.join("progress.txt"),stage).map_err(|e|e.to_string())}
+#[tauri::command] fn ui_check_main(action:String,app:tauri::AppHandle)->Result<(),String>{
+    if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}
+    match action.as_str(){"restore"=>restore(&app),"close"=>{app.get_webview_window("main").ok_or("主窗口不存在")?.close().map_err(|e|e.to_string())?;},_=>return Err("未知窗口操作".into())}Ok(())
+}
 #[tauri::command] fn ui_check_controls(action:String,app:tauri::AppHandle)->Result<(),String>{
     if app.state::<Shared>().check_dir.is_none(){return Err("验证模式未启用".into());}
     let label=match action.as_str(){"pause"=>"暂停录制","resume"=>"继续录制","stop"=>"停止并保存",_=>return Err("未知控制操作".into())};
@@ -394,7 +426,7 @@ pub fn run(){
     let mut context=tauri::generate_context!();
     if std::env::args().nth(1).is_some_and(|v|v=="--ui-check"){context.config_mut().app.windows[0].url=WebviewUrl::App("index.html?ui-check=true".into());}
     let app=tauri::Builder::default().plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,get_trim_session,get_trim_frame,start_trim_thumbnails,cancel_trim_thumbnails,preview_trim,save_trim,ui_check_artifact,ui_check_windows,ui_check_target,ui_check_controls,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
+        .invoke_handler(tauri::generate_handler![set_app_preferences,minimize_main,request_main_close,resolve_main_close,get_app_state,get_capture_sources,set_capture_target,set_recording_options,select_region,get_selection_context,set_region,cancel_selection,use_last_region,open_move_region,move_recording_region,get_history_thumbnail,get_recording_preview,copy_recording_path,copy_recording_file,open_output_dir,rename_recording,prepare_recording,cancel_countdown,start_recording,pause_recording,resume_recording,stop_recording,choose_output_dir,open_recording,reveal_recording,delete_recording,get_trim_session,get_trim_frame,start_trim_thumbnails,cancel_trim_thumbnails,preview_trim,save_trim,ui_check_artifact,ui_check_windows,ui_check_main,ui_check_target,ui_check_controls,ui_check_shortcut,ui_check_named_artifact,ui_check_progress,finish_ui_check])
         .setup(|app|{
             let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();
             let legacy=if parent.file_name().is_some_and(|v|v=="dist-tauri"){parent.parent().unwrap().join("dist")}else{PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist")};
@@ -407,13 +439,13 @@ pub fn run(){
             let options=std::fs::read_to_string(&options_store).ok().and_then(|text|serde_json::from_str::<RecordingOptions>(&text).ok()).filter(|options|options.validate().is_ok()).unwrap_or_default();
             let output=check_dir.as_ref().map(|v|v.join("recordings")).unwrap_or_else(||legacy.join("Recordings"));
             let import=if check_dir.is_some(){legacy.join("no-import")}else{legacy.clone()};
-            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone(),trim_jobs:trim_thumbnails::ThumbnailJobs::default()});
+            let state=Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{preferences:PreferencesStore::load(data.with_file_name("app-preferences.json"),check_dir.is_some()),close_requested:false,control_warning:None,target:CaptureTarget::Region,options,options_store,region:None,last_region,region_store,output,fps:options.fps,history:HistoryStore::load(data,&import),warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false}),lifecycle:Mutex::new(()),exiting:AtomicBool::new(false),starting:AtomicBool::new(false),session_active:AtomicBool::new(false),controls_relayout:AtomicBool::new(false),check_dir:check_dir.clone(),trim_jobs:trim_thumbnails::ThumbnailJobs::default()});
             app.manage(state.clone());
             state.refresh_history();
             if let Some(dir)=&check_dir{if let Some(main)=app.get_webview_window("main"){std::fs::write(dir.join("boot-url.txt"),main.url()?.as_str())?;}}
             use tauri::{menu::MenuBuilder,tray::TrayIconBuilder};
             let menu=MenuBuilder::new(app).text("show","显示主窗口").text("pause","暂停 / 继续").text("stop","停止并保存").separator().text("quit","退出").build()?;
-            TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("GIF录制").menu(&menu).on_menu_event(|app,event|match event.id().as_ref(){"show"=>restore(app),"pause"=>pause_toggle(app),"stop"=>{let _=app.state::<Shared>().engine.stop();publish(app);},"quit"=>request_exit(app),_=>{}}).build(app)?;
+            TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("GIF录制").menu(&menu).show_menu_on_left_click(false).on_menu_event(|app,event|match event.id().as_ref(){"show"=>restore(app),"pause"=>pause_toggle(app),"stop"=>{let _=app.state::<Shared>().engine.stop();publish(app);},"quit"=>request_exit(app),_=>{}}).on_tray_icon_event(|tray,event|{if matches!(event,tauri::tray::TrayIconEvent::Click{button:tauri::tray::MouseButton::Left,button_state:tauri::tray::MouseButtonState::Up,..}){restore(tray.app_handle());}}).build(app)?;
             let ticker=app.handle().clone();std::thread::spawn(move||{
                 let mut history_scan=Instant::now();
                 loop {std::thread::sleep(Duration::from_millis(200));if state.exiting.load(Ordering::SeqCst){break;}
@@ -437,7 +469,8 @@ pub fn run(){
         .on_window_event(|window,event|{
             let app=window.app_handle();
             match event {
-                tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();match window.label(){"main"=>request_exit(app),"selector"=>end_selection(app),"controls"=>{let _=app.state::<Shared>().engine.stop();},_=>{}}},
+                tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();match window.label(){"main"=>request_main_close(app.clone()),"selector"=>end_selection(app),"controls"=>{let _=app.state::<Shared>().engine.stop();},_=>{}}},
+                tauri::WindowEvent::Resized{..} if window.label()=="main"&&window.is_minimized().unwrap_or(false)=>{if app.state::<Shared>().settings.lock().unwrap().preferences.value.minimize_to_tray{let _=window.hide();}},
                 tauri::WindowEvent::ScaleFactorChanged{..} if window.label()=="controls"=>{let _=window.hide();app.state::<Shared>().controls_relayout.store(true,Ordering::SeqCst);},_=>{}
             }
         }).build(context).expect("无法启动轻录 GIF");
@@ -464,7 +497,7 @@ mod tests {
     fn state()->Shared {
         let root=std::env::temp_dir().join(format!("lightgif-lock-{}",std::process::id()));
         Arc::new(DesktopState{engine:Recorder::new(),settings:Mutex::new(Settings{
-            control_warning:None,target:CaptureTarget::Region,options:RecordingOptions::default(),
+            preferences:PreferencesStore::load(root.join("app-preferences.json"),true),close_requested:false,control_warning:None,target:CaptureTarget::Region,options:RecordingOptions::default(),
             options_store:root.join("options.json"),region:None,last_region:None,region_store:root.join("region.json"),
             output:root.clone(),fps:10,history:HistoryStore::load(root.join("history.json"),&root),
             warning:None,selecting:false,pending:false,moving:false,countdown:None,cancelled:false,

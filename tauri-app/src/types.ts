@@ -37,7 +37,15 @@ export type AppStatus = "idle" | "recording" | "paused" | "saving" | "done" | "e
 /**
  * 应用状态
  */
+export interface AppPreferences {
+  minimizeToTray: boolean;
+  launchAtLogin: boolean;
+  closeAction: "ask" | "exit" | "tray";
+}
+
 export interface AppSnapshot {
+  appPreferences: AppPreferences;
+  closeRequested: boolean;
   captureTarget: CaptureTarget;
   recordingOptions: RecordingOptions;
   outputSize: OutputSize | null;

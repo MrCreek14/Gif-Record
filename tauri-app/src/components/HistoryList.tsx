@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Crosshair, FilmStrip, FolderOpen, Trash, X } from "@phosphor-icons/react";
+import { Check, Copy, Crosshair, FilmStrip, Trash, X } from "@phosphor-icons/react";
 import type { HistoryEntry } from "../types";
 import { PAGE_SIZE, pageSlice } from "../paging";
 import { baseName, formatBytes, formatDateTime, formatDuration } from "../format";
@@ -11,6 +11,7 @@ export function HistoryList({
   onOpen,
   onPreview,
   onCopyPath,
+  onCopyFile,
   busy,
   onReveal,
   onDelete,
@@ -22,6 +23,7 @@ export function HistoryList({
   onOpen: (id: string) => Promise<void>;
   onPreview: (entry: HistoryEntry) => void;
   onCopyPath: (id: string) => Promise<void>;
+  onCopyFile: (id: string) => Promise<void>;
   busy: boolean;
   onReveal: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -114,7 +116,7 @@ export function HistoryList({
                         if (event.key === "Enter") commitEdit(entry.id);
                         else if (event.key === "Escape") setEditingId(null);
                       }}
-                      className="min-w-0 flex-1 rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-900 focus:border-blue-400 focus:outline-none"
+                      className="history-rename-input min-w-0 flex-1 rounded-md border border-slate-200 px-2 py-1 text-sm text-slate-900"
                     />
                     <IconButton label="保存名称" onClick={() => commitEdit(entry.id)}>
                       <Check size={18} weight="bold" />
@@ -141,6 +143,9 @@ export function HistoryList({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                <IconButton label={`复制 GIF 文件 ${entry.name}`} disabled={busy} onClick={() => void onCopyFile(entry.id)}>
+                  <Copy size={18} />
+                </IconButton>
                 <HistoryActionsMenu
                   ref={(el) => { if (el) menuRefs.current.set(entry.id, el); else menuRefs.current.delete(entry.id); }}
                   entry={entry}
@@ -152,9 +157,6 @@ export function HistoryList({
                   onReveal={() => onReveal(entry.id)}
                   onOpen={() => onOpen(entry.id)}
                   onDelete={() => onDelete(entry.id)} />
-                <IconButton label={`在文件夹中显示 ${entry.name}`} disabled={busy} onClick={() => void onReveal(entry.id)}>
-                  <FolderOpen size={18} />
-                </IconButton>
                 <IconButton label={`删除 ${entry.name}（移至回收站）`} danger disabled={busy} onClick={() => void onDelete(entry.id)}>
                   <Trash size={18} />
                 </IconButton>

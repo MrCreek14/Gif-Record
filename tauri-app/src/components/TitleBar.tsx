@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CopySimple, FilmStrip, Info, Minus, Square, X } from "@phosphor-icons/react";
+import { CopySimple, FilmStrip, GearSix, Info, Minus, Square, X } from "@phosphor-icons/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../bridge";
 import type { AppSnapshot } from "../types";
@@ -21,7 +21,7 @@ const RESIZE_AREAS: ReadonlyArray<{ direction: ResizeDirection; className: strin
   { direction: "SouthEast", className: "bottom-0 right-0 h-3 w-3", cursor: "nwse-resize" },
 ];
 
-export function TitleBar({ snapshot, isPreview }: { snapshot: AppSnapshot | null; isPreview: boolean }) {
+export function TitleBar({ snapshot, isPreview, onSettings, onMinimize, onClose }: { snapshot: AppSnapshot | null; isPreview: boolean; onSettings: () => void; onMinimize: () => void; onClose: () => void }) {
   const runtime = isTauriRuntime();
   const [maximized, setMaximized] = useState(false);
 
@@ -46,14 +46,8 @@ export function TitleBar({ snapshot, isPreview }: { snapshot: AppSnapshot | null
     };
   }, [runtime]);
 
-  const minimize = () => {
-    if (runtime) void getCurrentWindow().minimize();
-  };
   const toggleMaximize = () => {
     if (runtime) void getCurrentWindow().toggleMaximize();
-  };
-  const close = () => {
-    if (runtime) void getCurrentWindow().close();
   };
 
   return (
@@ -78,11 +72,15 @@ export function TitleBar({ snapshot, isPreview }: { snapshot: AppSnapshot | null
           </span>
         )}
         <div className="ml-0.5 flex h-full items-center">
+          <button type="button" aria-label="设置" title="设置" onClick={onSettings} disabled={!snapshot}
+            className="mr-1 grid h-8 w-10 place-items-center rounded-md text-slate-500 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40">
+            <GearSix size={18} />
+          </button>
           <button
             type="button"
             aria-label="最小化"
             title="最小化"
-            onClick={minimize}
+            onClick={onMinimize}
             className="grid h-8 w-10 place-items-center rounded-md text-slate-500 transition-colors duration-150 hover:bg-slate-100 hover:text-slate-800"
           >
             <Minus size={15} weight="bold" />
@@ -100,7 +98,7 @@ export function TitleBar({ snapshot, isPreview }: { snapshot: AppSnapshot | null
             type="button"
             aria-label="关闭"
             title="关闭"
-            onClick={close}
+            onClick={onClose}
             className="grid h-8 w-10 place-items-center rounded-md text-slate-500 transition-colors duration-150 hover:bg-red-600 hover:text-white"
           >
             <X size={15} weight="bold" />

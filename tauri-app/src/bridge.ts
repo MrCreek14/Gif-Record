@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOptions, CaptureTarget, CaptureSources, RecordingPreview, TrimSession, TrimPreview, TrimBatch } from "./types";
+import type { AppPreferences, AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOptions, CaptureTarget, CaptureSources, RecordingPreview, TrimSession, TrimPreview, TrimBatch } from "./types";
 
 /**
  * 桌面接口
@@ -9,6 +9,10 @@ import type { AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOpti
 export interface Bridge {
   readonly isPreview: boolean;
   getAppState(): Promise<AppSnapshot>;
+  setAppPreferences(preferences: AppPreferences): Promise<void>;
+  minimizeMain(): Promise<void>;
+  requestMainClose(): Promise<void>;
+  resolveMainClose(action: "exit" | "tray" | null, remember: boolean): Promise<void>;
   getCaptureSources(): Promise<CaptureSources>;
   setCaptureTarget(target: CaptureTarget): Promise<void>;
   setRecordingOptions(options: RecordingOptions): Promise<void>;
@@ -19,6 +23,7 @@ export interface Bridge {
   previewTrim(id: string, keep: number[]): Promise<TrimPreview>;
   saveTrim(id: string, keep: number[], name?: string, overwrite?: boolean): Promise<HistoryEntry>;
   copyRecordingPath(id: string): Promise<void>;
+  copyRecordingFile(id: string): Promise<void>;
   openOutputDir(): Promise<void>;
   getSelectionContext(): Promise<SelectionContext>;
   /**
@@ -82,11 +87,16 @@ function createTauriBridge(): Bridge {
   return {
     isPreview: false,
     getAppState: () => invoke<AppSnapshot>("get_app_state"),
+    setAppPreferences: (preferences) => invoke<void>("set_app_preferences", { preferences }),
+    minimizeMain: () => invoke<void>("minimize_main"),
+    requestMainClose: () => invoke<void>("request_main_close"),
+    resolveMainClose: (action, remember) => invoke<void>("resolve_main_close", { action, remember }),
     getCaptureSources: () => invoke<CaptureSources>("get_capture_sources"),
     setCaptureTarget: (target) => invoke<void>("set_capture_target", { target }),
     setRecordingOptions: (options) => invoke<void>("set_recording_options", { options }),
     getRecordingPreview: (id) => invoke<RecordingPreview>("get_recording_preview", { id }),
     copyRecordingPath: (id) => invoke<void>("copy_recording_path", { id }),
+    copyRecordingFile: (id) => invoke<void>("copy_recording_file", { id }),
     openOutputDir: () => invoke<void>("open_output_dir"),
     getSelectionContext: () => invoke<SelectionContext>("get_selection_context"),
     selectRegion: (autoStart = false, fps, options) => invoke<void>("select_region", { autoStart, fps, options }),
@@ -177,6 +187,7 @@ function previewHistory(): HistoryEntry[] {
 function createMockBridge(preview: string | null): Bridge {
   const demo = new URLSearchParams(window.location.search).get("demo");
   let state: AppSnapshot = {
+    appPreferences: { minimizeToTray: false, launchAtLogin: false, closeAction: "ask" }, closeRequested: false,
     captureTarget: { kind: "region" },
     recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false, maxDimension: 0 },
     outputSize: null,
@@ -286,6 +297,12 @@ function createMockBridge(preview: string | null): Bridge {
     async getAppState() {
       return state;
     },
+    async setAppPreferences(preferences) { state = { ...state, appPreferences: preferences }; publish(); },
+    async minimizeMain() {},
+    async requestMainClose() { state = { ...state, closeRequested: state.appPreferences.closeAction === "ask" }; publish(); },
+    async resolveMainClose(action, remember) {
+      state = { ...state, closeRequested: false, appPreferences: remember && action ? { ...state.appPreferences, closeAction: action } : state.appPreferences }; publish();
+    },
     async getRecordingPreview(id) {
       if (demo === "preview-error") throw new Error("文件已不存在或无法读取");
       const entry = state.history.find(item => item.id === id);
@@ -337,6 +354,7 @@ function createMockBridge(preview: string | null): Bridge {
       return { id: "preview", path: "/preview.gif", name: "示例剪辑-剪辑.gif", createdAt: new Date().toISOString(), bytes: 4096, durationMs: 1200, thumbnail: null } satisfies HistoryEntry;
     },
     async copyRecordingPath(id) { const entry = state.history.find(item => item.id === id); if (!entry) throw new Error("记录已不存在"); await navigator.clipboard.writeText(entry.path); },
+    async copyRecordingFile() { throw new Error("浏览器预览无法复制本地文件，请在桌面程序使用"); },
     async openOutputDir() { throw new Error("浏览器预览无法打开本地目录，请在桌面程序使用"); },
     async getCaptureSources() {
       return { windows: [{ handle: 100, processId: 100, title: "示例文档 · 界面预览", region: { x: 80, y: 80, width: 1280, height: 720 } }], displays: [{ id: "preview-display", name: "显示器 1", region: { x: 0, y: 0, width: 1920, height: 1080 }, current: true }] };

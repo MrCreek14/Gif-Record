@@ -50,6 +50,7 @@ pub struct HistoryEntry {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub app_preferences:crate::preferences::AppPreferences, pub close_requested:bool,
     pub capture_target:CaptureTarget, pub recording_options:RecordingOptions, pub output_size:Option<OutputSize>, pub recording_warning:Option<String>,
     pub status: String, pub region: Option<Region>, pub last_region: Option<Region>, pub output_dir: String, pub fps: u32,
     pub elapsed_ms: u64, pub frames: u64, pub dropped_frames: u64,

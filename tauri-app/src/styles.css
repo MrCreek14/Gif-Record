@@ -14,6 +14,7 @@ button, select, input { font-family: inherit; }
 button { cursor: pointer; }
 button:disabled, select:disabled { cursor: not-allowed; opacity: .5; }
 :where(button, select, input):focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.history-rename-input:focus { outline: none; }
 .primary-button, .secondary-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; padding: 8px 12px; font-size: 12px; font-weight: 500; transition: background-color 150ms, border-color 150ms; box-shadow: 0 1px 2px rgb(15 23 42 / .05); }
 .primary-button { border: 1px solid #2563eb; background: #2563eb; color: white; }
 .primary-button:hover { background: #1d4ed8; }

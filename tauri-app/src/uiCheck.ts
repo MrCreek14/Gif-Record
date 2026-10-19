@@ -3,6 +3,54 @@ import type { AppSnapshot, SelectionContext, CaptureSources, RecordingPreview, R
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+async function checkPreferences() {
+  const state = () => invoke<AppSnapshot>("get_app_state");
+  const windows = () => invoke<{ mainVisible: boolean; mainMinimized: boolean }>("ui_check_windows");
+  const until = async (check: () => Promise<boolean>, message: string) => {
+    const deadline = Date.now() + 6000;
+    while (!(await check())) { if (Date.now() > deadline) throw new Error(message); await wait(100); }
+    await wait(100);
+  };
+  const click = (label: string) => {
+    const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ?? Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(button => button.textContent === label);
+    if (!button) throw new Error(`缺少按钮 ${label}`); button.click();
+  };
+  const checkbox = (label: string) => {
+    const input = Array.from(document.querySelectorAll('label')).find(item => item.textContent?.includes(label))?.querySelector<HTMLInputElement>('input');
+    if (!input) throw new Error(`缺少设置 ${label}`); input.click();
+  };
+  await invoke("ui_check_progress", { stage: "app-preferences" });
+  if ((await state()).appPreferences.closeAction !== "ask") throw new Error("关闭默认行为错误");
+  click("设置"); await wait(200);
+  const dialog = document.querySelector('[role="dialog"][aria-label="设置"]');
+  if (!dialog || dialog.getBoundingClientRect().bottom > window.innerHeight) throw new Error("设置弹窗布局错误");
+  checkbox("最小化到托盘"); await until(async () => (await state()).appPreferences.minimizeToTray, "托盘设置未保存");
+  checkbox("开机自启"); await until(async () => (await state()).appPreferences.launchAtLogin, "自启设置未保存");
+  checkbox("开机自启"); await until(async () => !(await state()).appPreferences.launchAtLogin, "自启设置未关闭");
+  click("关闭设置"); await wait(100); click("最小化");
+  await until(async () => !(await windows()).mainVisible, "最小化未隐藏到托盘");
+  await invoke("ui_check_main", { action: "restore" });
+  await until(async () => (await windows()).mainVisible && !(await windows()).mainMinimized, "托盘恢复失败");
+  click("关闭"); await until(async () => (await state()).closeRequested, "关闭未询问");
+  click("取消"); await until(async () => !(await state()).closeRequested, "取消关闭失败");
+  await invoke("ui_check_main", { action: "close" });
+  await until(async () => (await state()).closeRequested, "系统关闭未询问");
+  checkbox("记住我的选择"); await wait(100); click("最小化到托盘");
+  await until(async () => !(await windows()).mainVisible && (await state()).appPreferences.closeAction === "tray", "记住托盘选择失败");
+  await invoke("ui_check_main", { action: "restore" }); await wait(200); click("关闭");
+  await until(async () => !(await windows()).mainVisible, "关闭行为未记住");
+  if ((await state()).closeRequested) throw new Error("记住选择后仍然询问");
+  await invoke("ui_check_main", { action: "restore" }); await wait(200);
+  click("设置"); await wait(200); checkbox("最小化到托盘");
+  await until(async () => !(await state()).appPreferences.minimizeToTray, "最小化设置未恢复");
+  await invoke("set_app_preferences", { preferences: { minimizeToTray: false, launchAtLogin: false, closeAction: "ask" } });
+  click("关闭设置"); await wait(100); click("最小化");
+  await until(async () => (await windows()).mainMinimized, "普通最小化失败");
+  await invoke("ui_check_main", { action: "restore" });
+  await until(async () => (await windows()).mainVisible && !(await windows()).mainMinimized, "还原最小化窗口失败");
+  return { dialog: true, persisted: true, startupToggle: true, minimizeToTray: true, restore: true, closeAsk: true, closeCancel: true, systemClose: true, rememberTray: true, normalMinimize: true };
+}
+
 interface FloatingControlsProof {
   busy: boolean; controlsVisible: boolean; frameVisible: boolean;
   controlsGeometry: { outside: boolean; excluded: boolean; position: { x: number; y: number }; outerSize: { width: number; height: number } };
@@ -51,6 +99,7 @@ export async function runUiCheck() {
   try {
     await invoke("ui_check_progress", { stage: "frontend-ready" });
     await wait(1500);
+    const preferences = await checkPreferences();
     const state = () => invoke<AppSnapshot>("get_app_state");
     const windows = () => invoke<{ mainVisible: boolean; frameVisible: boolean; controlsVisible: boolean; selectorVisible: boolean; invalidOutput: string; busy: boolean }>("ui_check_windows");
     const initial = await state();
@@ -224,7 +273,7 @@ export async function runUiCheck() {
     if (!monitor) throw new Error("缺少底部停靠测试显示器");
     const bottomControls = await checkBottomControls(initial.outputDir, monitor);
     const corporate = await checkCorporate(initial.outputDir);
-    await invoke("finish_ui_check", { report: { ok: true, corporate, bottomControls, activeWallMs: activeWall, pausedWallMs: pausedWall, elapsedMs: final.elapsedMs, frames: final.frames, droppedFrames: final.droppedFrames, thumbnail: true, historyDeleted: true, failureRestored: true, renamed: true, countdownTested: true, selectionAutoStartTested: true, repeatedSelections: 5, reuseAutoStartTested: true, selectorBounds: selection.bounds, scaleFactor: selection.scaleFactor } });
+    await invoke("finish_ui_check", { report: { ok: true, preferences, corporate, bottomControls, activeWallMs: activeWall, pausedWallMs: pausedWall, elapsedMs: final.elapsedMs, frames: final.frames, droppedFrames: final.droppedFrames, thumbnail: true, historyDeleted: true, failureRestored: true, renamed: true, countdownTested: true, selectionAutoStartTested: true, repeatedSelections: 5, reuseAutoStartTested: true, selectorBounds: selection.bounds, scaleFactor: selection.scaleFactor } });
   } catch (error) {
     await invoke("ui_check_target", { action: "restore" }).catch(() => undefined);
     await invoke("finish_ui_check", { report: { ok: false, error: String(error), snapshot: await invoke("get_app_state").catch(() => null) } });
