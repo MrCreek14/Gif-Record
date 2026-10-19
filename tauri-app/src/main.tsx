@@ -15,11 +15,6 @@ if (params.has("ui-check") && "__TAURI_INTERNALS__" in window) {
   void import("./uiCheck").then(({ runUiCheck }) => runUiCheck());
 }
 
-// 透明窗口
-if (surface === "selector" || surface === "controls" || surface === "frame") {
-  document.documentElement.classList.add("window-transparent");
-}
-
 const container = document.getElementById("root");
 if (!container) {
   throw new Error("缺少 #root 挂载点");

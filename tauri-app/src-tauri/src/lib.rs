@@ -92,7 +92,7 @@ fn show_controls(app:&tauri::AppHandle,region:Region)->Result<(),String>{
     let w=match app.get_webview_window("controls"){
         Some(w)=>w,
         None=>{let w=WebviewWindowBuilder::new(app,"controls",WebviewUrl::App("index.html?window=controls".into()))
-            .title("录制控制").inner_size(CHIP_W,CHIP_H).transparent(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
+            .title("录制控制").inner_size(CHIP_W,CHIP_H).transparent(true).no_redirection_bitmap(true).decorations(false).shadow(false).always_on_top(true).skip_taskbar(true).resizable(false).visible(false).build().map_err(|e|e.to_string())?;
             w}
     };
     let excluded=platform::exclude(&w);
