@@ -4,7 +4,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use base64::Engine;
 use serde::Serialize;
-use crate::palette::RecordingQuantizer;
+use crate::palette::quantize_bgra;
 use crate::recorder::GifStream;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +142,7 @@ fn encode_kept(bytes: &[u8], keep: &[u32], optimize: bool) -> Result<EncodedGif,
     let (width, height) = (decoder.width(), decoder.height());
     let mut out: Vec<u8> = Vec::new();
     let mut compositor = Compositor::new(width, height);
-    let mut quantizer = RecordingQuantizer::default();
+    let mut previous = Vec::new();
     let mut cursor = 0usize;
     let mut ts: u64 = 0;
     {
@@ -155,8 +155,9 @@ fn encode_kept(bytes: &[u8], keep: &[u32], optimize: bool) -> Result<EncodedGif,
                 if keep[cursor] == index {
                     cursor += 1;
                     let bgra = compositor.canvas_bgra();
-                    let encoded = quantizer.quantize(bgra, width as u32, height as u32, optimize)?;
+                    let encoded = encode_patch(&bgra, &previous, width, height, optimize)?;
                     stream.push(encoded, ts)?;
+                    previous = bgra;
                     ts += delay_ms(raw.delay_cs);
                 }
             }
@@ -168,6 +169,41 @@ fn encode_kept(bytes: &[u8], keep: &[u32], optimize: bool) -> Result<EncodedGif,
         stream.finish(ts)?;
     }
     Ok(EncodedGif { bytes: out, width, height, duration_ms: ts })
+}
+
+fn encode_patch(bgra: &[u8], previous: &[u8], width: u16, height: u16, optimize: bool) -> Result<gif::Frame<'static>, String> {
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, width, height);
+    if !previous.is_empty() {
+        (left, top, right, bottom) = (width, height, 0, 0);
+        for (index, (pixel, old)) in bgra.chunks_exact(4).zip(previous.chunks_exact(4)).enumerate() {
+            if pixel[..3] != old[..3] {
+                let (x, y) = ((index % width as usize) as u16, (index / width as usize) as u16);
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+        if right == 0 {
+            return Ok(gif::Frame {
+                width: 1, height: 1, transparent: Some(0), dispose: DisposalMethod::Keep,
+                palette: Some(vec![0, 0, 0]),
+                buffer: std::borrow::Cow::Owned(vec![0]),
+                ..Default::default()
+            });
+        }
+    }
+    let patch_width = right - left;
+    let patch_height = bottom - top;
+    let mut patch = Vec::with_capacity(patch_width as usize * patch_height as usize * 4);
+    for y in top..bottom {
+        let start = (y as usize * width as usize + left as usize) * 4;
+        patch.extend_from_slice(&bgra[start..start + patch_width as usize * 4]);
+    }
+    let mut frame = quantize_bgra(&patch, patch_width as u32, patch_height as u32, optimize)?;
+    frame.left = left;
+    frame.top = top;
+    Ok(frame)
 }
 
 fn raw_frame(frame: &gif::Frame<'_>) -> RawFrame {
@@ -515,6 +551,70 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1][0], [200, 0, 0, 255]); // 被删帧的改动已并入后续帧的完整画面
         assert_eq!(frames[1][2], [0, 200, 0, 255]);
+    }
+
+    #[test]
+    fn delete_middle_preserves_white_after_nearby_green() {
+        let bytes = fixture_bytes(&Fixture {
+            width: 2, height: 1,
+            frames: vec![
+                frame(0, 0, 2, 1, DisposalMethod::Keep, vec![240, 255, 240, 255, 0, 0, 0, 255]),
+                frame(0, 0, 1, 1, DisposalMethod::Keep, vec![255, 255, 255, 255]),
+                frame(0, 0, 1, 1, DisposalMethod::Keep, vec![255, 255, 255, 255]),
+            ],
+        });
+        let source = decode_rgba(&bytes);
+        let out = encode_kept(&bytes, &[0, 2], false).unwrap();
+        let result = decode_rgba(&out.bytes);
+        assert_eq!(result[0], source[0]);
+        assert_eq!(result[1], source[2]);
+        assert_eq!(result[1][0], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn trim_preserves_all_256_source_colors() {
+        let palette: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255, v]).collect();
+        let mut encoder = gif::Encoder::new(Vec::new(), 256, 1, &palette).unwrap();
+        encoder.write_frame(&gif::Frame {
+            width: 256, height: 1, delay: 10,
+            buffer: std::borrow::Cow::Owned((0..=255u8).collect()),
+            ..Default::default()
+        }).unwrap();
+        let bytes = encoder.into_inner().unwrap();
+        let out = encode_kept(&bytes, &[0], false).unwrap();
+        assert_eq!(decode_rgba(&out.bytes), decode_rgba(&bytes));
+    }
+
+    #[test]
+    fn trim_keeps_static_colors_outside_offset_patch() {
+        let palette: Vec<u8> = (0..=255u8).flat_map(|v| [v, 0, 0]).collect();
+        let mut encoder = gif::Encoder::new(Vec::new(), 16, 17, &palette).unwrap();
+        encoder.write_frame(&gif::Frame {
+            width: 16, height: 17, delay: 10, dispose: DisposalMethod::Keep,
+            buffer: std::borrow::Cow::Owned((0..272).map(|v| (v % 256) as u8).collect()),
+            ..Default::default()
+        }).unwrap();
+        let mut patch = gif::Frame {
+            left: 0, top: 16, width: 16, height: 1, delay: 10, dispose: DisposalMethod::Keep,
+            palette: Some((0..16u8).flat_map(|v| [0, v, 255]).collect()),
+            buffer: std::borrow::Cow::Owned((0..16).collect()),
+            ..Default::default()
+        };
+        encoder.write_frame(&patch).unwrap();
+        patch.left = 5;
+        patch.top = 3;
+        patch.width = 2;
+        patch.height = 2;
+        patch.palette = Some(vec![240, 255, 240, 0, 0, 0]);
+        patch.buffer = std::borrow::Cow::Owned(vec![0, 1, 1, 0]);
+        encoder.write_frame(&patch).unwrap();
+        patch.palette = Some(vec![255, 255, 255, 0, 0, 0]);
+        encoder.write_frame(&patch).unwrap();
+        encoder.write_frame(&patch).unwrap();
+        let bytes = encoder.into_inner().unwrap();
+        let source = decode_rgba(&bytes);
+        let out = encode_kept(&bytes, &[0, 1, 3, 4], false).unwrap();
+        assert_eq!(decode_rgba(&out.bytes), vec![source[0].clone(), source[1].clone(), source[3].clone(), source[4].clone()]);
     }
 
     #[test]
