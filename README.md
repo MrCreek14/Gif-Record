@@ -43,7 +43,7 @@ Windows 10/11 本地轻量 GIF 录屏与剪辑工具，基于 **Tauri 2 + React 
 
 ### 安装与启动
 
-- **安装版**：运行 `GIF录制_0.2.0_x64-setup.exe`（NSIS，支持简体中文，默认当前用户安装）。
+- **安装版**：运行 `GIF录制_1.0.0_x64-setup.exe`（NSIS，支持简体中文，默认当前用户安装）。
 - **便携版**：双击根目录 `启动.cmd`，或直接运行 `dist-tauri/lightgif.exe`。
 - **系统要求**：Windows 10/11 x64 与 Microsoft Edge WebView2 Runtime（Windows 11 已内置）。
 

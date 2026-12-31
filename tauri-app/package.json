@@ -1,7 +1,7 @@
 {
   "name": "gif-recorder-tauri-app",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "轻录 GIF —— Tauri + React + Tailwind 企业简洁录制工作台",
   "scripts": {
