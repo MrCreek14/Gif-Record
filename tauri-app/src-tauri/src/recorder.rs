@@ -565,7 +565,7 @@ fn finalize_file(temp: &Path, dir: &Path, stamp: &str) -> Result<PathBuf, String
     }
 }
 
-fn move_new(source:&Path,target:&Path)->std::io::Result<()> {
+pub(crate) fn move_new(source:&Path,target:&Path)->std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let source:Vec<u16>=source.as_os_str().encode_wide().chain(Some(0)).collect();
     let target:Vec<u16>=target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -580,6 +580,7 @@ pub(crate) struct GifStream<W: Write> {
     prev: Option<(gif::Frame<'static>, u64)>,
     width: u16,
     height: u16,
+    pre_encoded: bool,
 }
 
 impl<W: Write> GifStream<W> {
@@ -594,7 +595,14 @@ impl<W: Write> GifStream<W> {
             prev: None,
             width,
             height,
+            pre_encoded: false,
         })
+    }
+
+    pub(crate) fn new_pre_encoded(w: W, width: u16, height: u16) -> Result<Self, String> {
+        let mut stream = Self::new(w, width, height)?;
+        stream.pre_encoded = true;
+        Ok(stream)
     }
 
     /// Queue a frame; the previous one is written once its delay is known.
@@ -628,9 +636,12 @@ impl<W: Write> GifStream<W> {
 
     fn write(&mut self, mut frame: gif::Frame<'static>, ticks: u64) -> Result<(), String> {
         frame.delay = ticks.clamp(MIN_GIF_DELAY as u64, MAX_GIF_DELAY as u64) as u16;
-        self.encoder
-            .write_frame(&frame)
-            .map_err(|e| format!("gif frame: {e}"))
+        let result = if self.pre_encoded {
+            self.encoder.write_lzw_pre_encoded_frame(&frame)
+        } else {
+            self.encoder.write_frame(&frame)
+        };
+        result.map_err(|e| format!("gif frame: {e}"))
     }
 }
 

@@ -2,6 +2,9 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppPreferences, AppSnapshot, HistoryEntry, Region, SelectionContext, RecordingOptions, CaptureTarget, CaptureSources, RecordingPreview, TrimSession, TrimPreview, TrimBatch } from "./types";
+import type { VideoSource, VideoConversionOptions, ConversionResult } from "./types";
+
+type ConversionProgress = (percent: number | null) => void;
 
 /**
  * 桌面接口
@@ -22,6 +25,11 @@ export interface Bridge {
   getTrimFrame(id: string, index: number): Promise<string>;
   previewTrim(id: string, keep: number[]): Promise<TrimPreview>;
   saveTrim(id: string, keep: number[], name?: string, overwrite?: boolean): Promise<HistoryEntry>;
+  pickConversionVideo(): Promise<VideoSource | null>;
+  convertVideoToGif(path: string, options: VideoConversionOptions, progress: ConversionProgress): Promise<ConversionResult>;
+  convertGifToVideo(id: string, progress: ConversionProgress): Promise<ConversionResult>;
+  cancelConversion(): Promise<void>;
+  revealConversion(path: string): Promise<void>;
   copyRecordingPath(id: string): Promise<void>;
   copyRecordingFile(id: string): Promise<void>;
   openOutputDir(): Promise<void>;
@@ -130,6 +138,17 @@ function createTauriBridge(): Bridge {
     getTrimFrame: (id, index) => invoke<string>("get_trim_frame", { id, index }),
     previewTrim: (id, keep) => invoke<TrimPreview>("preview_trim", { id, keep }),
     saveTrim: (id, keep, name, overwrite = false) => invoke<HistoryEntry>("save_trim", { id, keep, name: name ?? null, overwrite }),
+    pickConversionVideo: () => invoke<VideoSource | null>("pick_conversion_video"),
+    convertVideoToGif(path, options, progress) {
+      const onProgress = new Channel<number | null>(progress);
+      return invoke<ConversionResult>("convert_video_to_gif", { path, options, onProgress });
+    },
+    convertGifToVideo(id, progress) {
+      const onProgress = new Channel<number | null>(progress);
+      return invoke<ConversionResult>("convert_gif_to_video", { id, onProgress });
+    },
+    cancelConversion: () => invoke<void>("cancel_conversion"),
+    revealConversion: path => invoke<void>("reveal_conversion", { path }),
     async dismissSelf() {
       await getCurrentWindow().hide();
     },
@@ -188,12 +207,12 @@ function createMockBridge(preview: string | null): Bridge {
   const demo = new URLSearchParams(window.location.search).get("demo");
   let state: AppSnapshot = {
     appPreferences: { minimizeToTray: false, launchAtLogin: false, closeAction: "ask" }, closeRequested: false,
-    captureTarget: { kind: "region" },
+    captureTarget: demo ? { kind: "region" } : { kind: "window", handle: 100, processId: 100 },
     recordingOptions: { fps: 10, recordCursor: true, optimizeColors: false, maxDimension: 0 },
     outputSize: null,
     recordingWarning: null,
     status: demo === "paused" ? "paused" : demo === "recording" ? "recording" : "idle",
-    region: demo ? { x: 120, y: 90, width: 880, height: 495 } : null,
+    region: demo ? { x: 120, y: 90, width: 880, height: 495 } : { x: 80, y: 80, width: 1280, height: 720 },
     lastRegion: { x: 120, y: 90, width: 880, height: 495 },
     outputDir: PREVIEW_DIR,
     fps: 10,
@@ -294,6 +313,11 @@ function createMockBridge(preview: string | null): Bridge {
 
   return {
     isPreview: true,
+    async pickConversionVideo() { throw new Error("请在桌面应用中选择视频"); },
+    async convertVideoToGif() { throw new Error("请在桌面应用中转换"); },
+    async convertGifToVideo() { throw new Error("请在桌面应用中导出"); },
+    async cancelConversion() {},
+    async revealConversion() {},
     async getAppState() {
       return state;
     },
@@ -452,7 +476,7 @@ function createMockBridge(preview: string | null): Bridge {
     async useLastRegion(fps, options) {
       if (options) state = { ...state, recordingOptions: options };
       if (!state.lastRegion) throw new Error("没有可用的上次区域");
-      state = { ...state, region: state.lastRegion };
+      state = { ...state, captureTarget: { kind: "region" }, region: state.lastRegion };
       beginCountdown(fps ?? state.fps, state.outputDir);
     },
     async openMoveRegion() {

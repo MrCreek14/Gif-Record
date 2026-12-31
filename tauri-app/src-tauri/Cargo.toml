@@ -17,6 +17,7 @@ color_quant = "1.1"
 image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_Registry"] }
 
 [features]

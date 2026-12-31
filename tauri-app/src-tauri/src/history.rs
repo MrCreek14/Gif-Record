@@ -1,6 +1,6 @@
 use crate::model::{HistoryEntry,RecordingPreview};
 use base64::Engine;
-use std::{fs, io::Cursor, path::{Path,PathBuf}, collections::{HashMap,HashSet}};
+use std::{fs, io::{BufReader, Cursor, Read, Seek}, path::{Path,PathBuf}, collections::{HashMap,HashSet}};
 
 pub struct HistoryStore { path: PathBuf, pub entries: Vec<HistoryEntry> }
 impl HistoryStore {
@@ -11,12 +11,18 @@ impl HistoryStore {
             if let Ok(data) = fs::read(legacy.join("recent-recordings.json")) {
                 if let Ok(items) = serde_json::from_slice::<serde_json::Value>(&data) {
                     for item in items.as_array().into_iter().flatten() {
-                        if let Some(file) = item.get("Path").and_then(|v|v.as_str()) { if let Some(entry) = make_entry(Path::new(file),0) { entries.push(entry); } }
+                        if let Some(file) = item.get("Path").and_then(|v|v.as_str()) {
+                            let p = Path::new(file);
+                            if let Some(entry) = make_entry(p, gif_duration_ms(p)) { entries.push(entry); }
+                        }
                     }
                 }
             }
             if let Ok(files) = fs::read_dir(legacy.join("Recordings")) {
-                for file in files.flatten() { if let Some(entry) = make_entry(&file.path(),0) { entries.push(entry); } }
+                for file in files.flatten() {
+                    let p = file.path();
+                    if let Some(entry) = make_entry(&p, gif_duration_ms(&p)) { entries.push(entry); }
+                }
             }
         }
         entries.sort_by(|a,b|b.created_at.cmp(&a.created_at));
@@ -47,10 +53,21 @@ impl HistoryStore {
                 let key=entry.path.to_lowercase();
                 if let Some(&index)=positions.get(&key) {
                     let existing=&self.entries[index];
-                    if existing.bytes==entry.bytes&&existing.created_at==entry.created_at&&existing.name==entry.name{continue;}
+                    if existing.bytes==entry.bytes&&existing.created_at==entry.created_at&&existing.name==entry.name{
+                        if existing.duration_ms==0&&existing.bytes>=13{
+                            let duration=gif_duration_ms(Path::new(&existing.path));
+                            if duration>0{
+                                self.entries[index].duration_ms=duration;
+                                changed=true;
+                            }
+                        }
+                        continue;
+                    }
+                    entry.duration_ms=gif_duration_ms(Path::new(&entry.path));
                     entry.id=existing.id.clone();
                     self.entries[index]=entry;
                 }else{
+                    entry.duration_ms=gif_duration_ms(Path::new(&entry.path));
                     positions.insert(key,self.entries.len());
                     self.entries.push(entry);
                 }
@@ -62,6 +79,20 @@ impl HistoryStore {
             self.save()?;
         }
         Ok(())
+    }
+    /// 仅返回当前输出目录下的录制记录（保留索引中其他目录的时长元数据）
+    pub fn entries_for(&self, output: &Path) -> Vec<HistoryEntry> {
+        let resolved = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+        let target = norm_dir_str(&resolved.to_string_lossy());
+        self.entries
+            .iter()
+            .filter(|e| {
+                Path::new(&e.path)
+                    .parent()
+                    .is_some_and(|parent| norm_dir_str(&parent.to_string_lossy()) == target)
+            })
+            .cloned()
+            .collect()
     }
     pub fn resolve(&self, id: &str) -> Result<PathBuf,String> {
         self.entries.iter().find(|e|e.id == id).map(|e|PathBuf::from(&e.path)).ok_or("录制记录已不存在".into())
@@ -84,12 +115,14 @@ impl HistoryStore {
         if clean.is_empty(){return Err("名称不能为空".into());}
         if clean.chars().count()>80{return Err("名称过长".into());}
         if clean.chars().any(|c| "\\/:*?\"<>|".contains(c)){return Err("名称包含非法字符 \\ / : * ? \" < > |".into());}
-        let stem=clean.strip_suffix(".gif").or_else(||clean.strip_suffix(".GIF")).unwrap_or(clean);
+        let stem=clean.rsplit_once('.').filter(|(_,ext)|ext.eq_ignore_ascii_case("gif")).map_or(clean,|(head,_)|head).trim();
+        if stem.is_empty(){return Err("名称不能为空".into());}
         let file_name=format!("{stem}.gif");
         let parent=old.parent().ok_or("路径无效")?;
         let target=parent.join(&file_name);
         if target!=old {
-            if target.exists(){return Err("同名文件已存在".into());}
+            let same_case_insensitive=target.to_string_lossy().eq_ignore_ascii_case(&old.to_string_lossy());
+            if !same_case_insensitive && target.exists(){return Err("同名文件已存在".into());}
             std::fs::rename(&old,&target).map_err(|e|format!("重命名失败 {e}"))?;
         }
         let entry=self.entries.iter_mut().find(|e|e.id==id).ok_or("录制记录已不存在")?;
@@ -111,6 +144,73 @@ fn make_entry(path:&Path,duration:u64)->Option<HistoryEntry> {
 fn display_path(path:&str)->String {
     if let Some(unc)=path.strip_prefix("\\\\?\\UNC\\") { return format!("\\\\{unc}"); }
     path.strip_prefix("\\\\?\\").unwrap_or(path).to_string()
+}
+fn norm_dir_str(text:&str)->String {
+    let clean=display_path(text).replace('/',"\\");
+    let trimmed=clean.trim_end_matches('\\');
+    let bytes=trimmed.as_bytes();
+    let normalized=if bytes.len()==2&&bytes[1]==b':'{format!("{trimmed}\\")}else{trimmed.to_string()};
+    normalized.to_lowercase()
+}
+fn skip_sub_blocks<R:Read+Seek>(r:&mut BufReader<R>)->bool{
+    let mut len=[0u8;1];
+    loop{
+        if r.read_exact(&mut len).is_err(){return false;}
+        if len[0]==0{return true;}
+        if r.seek_relative(i64::from(len[0])).is_err(){return false;}
+    }
+}
+fn gif_duration_from_reader<R:Read+Seek>(r:&mut BufReader<R>)->u64{
+    let mut header=[0u8;13];
+    if r.read_exact(&mut header).is_err(){return 0;}
+    if &header[..6]!=b"GIF87a"&&&header[..6]!=b"GIF89a"{return 0;}
+    if (header[10]&0x80)!=0{
+        let gct=3i64*(1i64<<((header[10]&0x07)+1));
+        if r.seek_relative(gct).is_err(){return 0;}
+    }
+    let mut total_ms=0u64;
+    let mut delay_cs:Option<u16>=None;
+    let mut tag=[0u8;1];
+    loop{
+        if r.read_exact(&mut tag).is_err(){break;}
+        match tag[0]{
+            0x3B=>break,
+            0x21=>{
+                let mut label=[0u8;1];
+                if r.read_exact(&mut label).is_err(){break;}
+                if label[0]==0xF9{
+                    let mut size=[0u8;1];
+                    if r.read_exact(&mut size).is_err(){break;}
+                    if size[0]==4{
+                        let mut gce=[0u8;4];
+                        if r.read_exact(&mut gce).is_err(){break;}
+                        delay_cs=Some(u16::from_le_bytes([gce[1],gce[2]]));
+                    }else if size[0]>0&&r.seek_relative(i64::from(size[0])).is_err(){break;}
+                    if !skip_sub_blocks(r){break;}
+                }else if !skip_sub_blocks(r){break;}
+            }
+            0x2C=>{
+                let mut desc=[0u8;9];
+                if r.read_exact(&mut desc).is_err(){break;}
+                if (desc[8]&0x80)!=0{
+                    let lct=3i64*(1i64<<((desc[8]&0x07)+1));
+                    if r.seek_relative(lct).is_err(){break;}
+                }
+                let mut lzw=[0u8;1];
+                if r.read_exact(&mut lzw).is_err(){break;}
+                if !skip_sub_blocks(r){break;}
+                let d=delay_cs.take().unwrap_or(0);
+                total_ms=total_ms.saturating_add(if d<2{100}else{u64::from(d)*10});
+            }
+            _=>break,
+        }
+    }
+    total_ms
+}
+fn gif_duration_ms(path:&Path)->u64{
+    let Ok(file)=fs::File::open(path) else{return 0;};
+    let mut reader=BufReader::with_capacity(64*1024,file);
+    gif_duration_from_reader(&mut reader)
 }
 fn thumbnail(path:&Path)->Option<String> {
     let file=fs::File::open(path).ok()?;
@@ -203,12 +303,77 @@ fn thumbnail(path:&Path)->Option<String> {
         let other_id=store.entries[0].id.clone();
         assert!(store.rename(&other_id,"产品演示").is_err());
         assert!(other.exists());
-        // 非法名称与空名称
+        // 非法名称、空名称与仅扩展名
         assert!(store.rename(&id,"bad/name").is_err());
         assert!(store.rename(&id,"   ").is_err());
+        assert!(store.rename(&id,".gif").is_err());
+        // 混合大小写后缀与仅改大小写
+        store.rename(&id,"Mixed.Gif").unwrap();
+        assert_eq!(store.entries.iter().find(|e|e.id==id).unwrap().name,"Mixed.gif");
+        store.rename(&id,"mixed").unwrap();
+        assert_eq!(store.entries.iter().find(|e|e.id==id).unwrap().name,"mixed.gif");
         // 保留 gif 后缀且重命名后的文件仍存在
         assert!(store.rename(&id,"final").is_ok());
         assert!(dir.join("final.gif").is_file());
+        let _=std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn entries_for_filters_by_output_directory(){
+        let root=std::env::temp_dir().join(format!("lightgif-dir-filter-{}",std::process::id()));
+        let dir_a=root.join("FolderA");
+        let dir_b=root.join("FolderB");
+        let nested=dir_a.join("Sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        let file_a=dir_a.join("a.gif");fs::write(&file_a,b"GIF89a").unwrap();
+        let file_b=dir_b.join("b.gif");fs::write(&file_b,b"GIF89a").unwrap();
+        let file_nested=nested.join("n.gif");fs::write(&file_nested,b"GIF89a").unwrap();
+        let mut store=HistoryStore::load(root.join("history.json"),&root.join("missing"));
+        store.add(&file_a,120).unwrap();
+        store.add(&file_b,240).unwrap();
+        store.add(&file_nested,360).unwrap();
+        assert_eq!(store.entries.len(),3);
+        let a_list=store.entries_for(&dir_a);
+        assert_eq!(a_list.len(),1);
+        assert_eq!(a_list[0].name,"a.gif");
+        assert_eq!(a_list[0].duration_ms,120);
+        // 大小写与尾部斜杠不敏感
+        let a_alt=PathBuf::from(format!("{}\\",dir_a.to_string_lossy().to_lowercase()));
+        assert_eq!(store.entries_for(&a_alt).len(),1);
+        let b_list=store.entries_for(&dir_b);
+        assert_eq!(b_list.len(),1);
+        assert_eq!(b_list[0].name,"b.gif");
+        assert_eq!(b_list[0].duration_ms,240);
+        assert!(store.entries_for(&root.join("Missing")).is_empty());
+        let _=std::fs::remove_dir_all(&root);
+    }
+    #[test] fn refresh_reads_and_backfills_gif_duration(){
+        let dir=std::env::temp_dir().join(format!("lightgif-duration-{}",std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("anim.gif");
+        let mut stream=crate::recorder::GifStream::new(Vec::new(),4,3).unwrap();
+        let frame=crate::palette::quantize_bgra(&[0;48],4,3,false).unwrap();
+        stream.push(frame.clone(),0).unwrap();
+        stream.push(frame,120).unwrap();
+        fs::write(&path,stream.finish(370).unwrap()).unwrap();
+        let index=dir.join("history.json");
+        let mut store=HistoryStore::load(index.clone(),&dir.join("missing"));
+        // 模拟旧索引中 duration_ms 为 0 的已导入记录
+        store.add(&path,0).unwrap();
+        assert_eq!(store.entries[0].duration_ms,0);
+        store.refresh(&dir).unwrap();
+        assert_eq!(store.entries[0].duration_ms,370);
+        let saved=fs::metadata(&index).unwrap().modified().unwrap();
+        store.refresh(&dir).unwrap();
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(),saved);
+        // 新发现的 GIF 也直接解析时长，并按浏览器规则将 <2cs 钳制为 100ms
+        let second=dir.join("fresh.gif");
+        let mut frame2=crate::palette::quantize_bgra(&[0;48],4,3,false).unwrap();
+        frame2.delay=0;
+        let mut enc=gif::Encoder::new(Vec::new(),4,3,&[]).unwrap();
+        enc.write_frame(&frame2).unwrap();
+        fs::write(&second,enc.into_inner().unwrap()).unwrap();
+        store.refresh(&dir).unwrap();
+        assert_eq!(store.entries.iter().find(|e|e.name=="fresh.gif").unwrap().duration_ms,100);
         let _=std::fs::remove_dir_all(&dir);
     }
 }

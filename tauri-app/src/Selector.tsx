@@ -179,10 +179,16 @@ export default function Selector() {
 
   const confirm = useCallback(async () => {
     if (!context || !cssRegion) return;
-    const physical = clampRegion(
-      cssToPhysicalRegion(context.bounds, context.scaleFactor, cssRegion),
-      context.bounds,
-    );
+    const raw = cssToPhysicalRegion(context.bounds, context.scaleFactor, cssRegion);
+    const physical =
+      context.moving && context.region
+        ? moveRegion(
+            { x: raw.x, y: raw.y, width: context.region.width, height: context.region.height },
+            0,
+            0,
+            context.bounds,
+          )
+        : clampRegion(raw, context.bounds);
     if (physical.width < MIN_SIZE || physical.height < MIN_SIZE) {
       setError("选区太小，至少需要 16 × 16 物理像素");
       return;

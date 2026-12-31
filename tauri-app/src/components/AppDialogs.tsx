@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "@phosphor-icons/react";
 import type { AppPreferences } from "../types";
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDivElement>(null);
   const dismiss = useRef(onClose); dismiss.current = onClose;
   useEffect(() => {
@@ -21,11 +21,11 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
     document.addEventListener("keydown", keydown, true);
     return () => { document.removeEventListener("keydown", keydown, true); previous?.focus(); };
   }, []);
-  return <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/25 p-6" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-xl outline-none">
-      <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-        <button type="button" aria-label={`关闭${title}`} onClick={onClose} className="grid h-7 w-7 place-items-center rounded-md text-slate-500 hover:bg-slate-100"><X size={16} /></button>
+  return <div className="fixed inset-0 z-[120] flex items-center justify-center bg-[rgba(20,28,45,.32)] p-6" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} className="w-full max-w-md overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-main)] shadow-[0_24px_60px_rgba(20,28,45,.24),0_4px_16px_rgba(20,28,45,.10)] outline-none">
+      <div className="flex items-center justify-between border-b border-[var(--border-divider)] bg-[var(--surface-chrome)] px-5 py-3">
+        <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">{title}</h2>
+        <button type="button" aria-label={`关闭${title}`} onClick={onClose} className="icon-btn h-7 w-7"><X size={15} /></button>
       </div>
       {children}
     </div>
@@ -34,28 +34,43 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 
 export function SettingsDialog({ preferences, onSave, onClose }: { preferences: AppPreferences; onSave: (value: AppPreferences) => Promise<void>; onClose: () => void }) {
   const [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null);
+  const saving = useRef(false);
   const save = async (value: AppPreferences) => {
-    setPending(true); setError(null);
-    try { await onSave(value); } catch (reason) { setError(String(reason)); } finally { setPending(false); }
+    if (saving.current) return;
+    saving.current = true;
+    const timer = window.setTimeout(() => setPending(true), 180);
+    setError(null);
+    try { await onSave(value); } catch (reason) { setError(String(reason)); } finally { window.clearTimeout(timer); saving.current = false; setPending(false); }
   };
-  return <Modal title="设置" onClose={() => { if (!pending) onClose(); }}>
-    <div className="space-y-5 px-6 py-5 text-sm">
-      <label className="flex cursor-pointer items-start justify-between gap-5">
-        <span><span className="font-medium text-slate-800">最小化到托盘</span><span className="mt-1 block text-xs leading-5 text-slate-500">点击最小化时隐藏到托盘，左键单击托盘图标恢复。</span></span>
-        <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-600" checked={preferences.minimizeToTray} disabled={pending} onChange={event => void save({ ...preferences, minimizeToTray: event.target.checked })} />
+  return <Modal title="设置" onClose={() => { if (!saving.current && !pending) onClose(); }}>
+    <div className="space-y-4 px-5 py-4 text-[13px]">
+      <label className="flex cursor-pointer items-center justify-between gap-5">
+        <span>
+          <span className="font-medium text-[var(--text-primary)]">最小化到托盘</span>
+          <span className="mt-0.5 block text-xs leading-5 text-[var(--text-tertiary)]">点击最小化时隐藏到托盘，左键单击托盘图标恢复。</span>
+        </span>
+        <input type="checkbox" className="sr-only" checked={preferences.minimizeToTray} disabled={pending} onChange={event => void save({ ...preferences, minimizeToTray: event.target.checked })} />
+        <span aria-hidden className={`toggle ${preferences.minimizeToTray ? "is-on" : ""} ${pending ? "is-disabled" : ""}`} />
       </label>
-      <label className="flex cursor-pointer items-start justify-between gap-5">
-        <span><span className="font-medium text-slate-800">开机自启</span><span className="mt-1 block text-xs leading-5 text-slate-500">登录 Windows 后自动启动 GIF录制。</span></span>
-        <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-blue-600" checked={preferences.launchAtLogin} disabled={pending} onChange={event => void save({ ...preferences, launchAtLogin: event.target.checked })} />
+      <div className="h-px bg-[var(--border-divider)]" />
+      <label className="flex cursor-pointer items-center justify-between gap-5">
+        <span>
+          <span className="font-medium text-[var(--text-primary)]">开机自启</span>
+          <span className="mt-0.5 block text-xs leading-5 text-[var(--text-tertiary)]">登录 Windows 后自动启动 GIF录制。</span>
+        </span>
+        <input type="checkbox" className="sr-only" checked={preferences.launchAtLogin} disabled={pending} onChange={event => void save({ ...preferences, launchAtLogin: event.target.checked })} />
+        <span aria-hidden className={`toggle ${preferences.launchAtLogin ? "is-on" : ""} ${pending ? "is-disabled" : ""}`} />
       </label>
-      <label className="block"><span className="font-medium text-slate-800">关闭主窗口时</span>
-        <select aria-label="关闭主窗口时" className="app-select mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={preferences.closeAction} disabled={pending} onChange={event => void save({ ...preferences, closeAction: event.target.value as AppPreferences["closeAction"] })}>
+      <div className="h-px bg-[var(--border-divider)]" />
+      <label className="flex items-center justify-between gap-4">
+        <span className="font-medium text-[var(--text-primary)]">关闭主窗口时</span>
+        <select aria-label="关闭主窗口时" className="app-select app-select-compact min-w-[136px]" value={preferences.closeAction} disabled={pending} onChange={event => void save({ ...preferences, closeAction: event.target.value as AppPreferences["closeAction"] })}>
           <option value="ask">每次询问</option><option value="exit">直接退出</option><option value="tray">最小化到托盘</option>
         </select>
       </label>
-      {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
+      {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
     </div>
-    <p className="border-t border-slate-100 px-6 py-3 text-xs text-slate-500">{pending ? "正在保存…" : "设置自动保存"}</p>
+    <p className="border-t border-[var(--border-divider)] bg-[var(--surface-sidebar)] px-5 py-2.5 text-[11px] text-[var(--text-tertiary)]">{pending ? "正在保存…" : "设置自动保存"}</p>
   </Modal>;
 }
 
@@ -67,16 +82,16 @@ export function CloseDialog({ onChoose, recording }: { onChoose: (action: "exit"
     try { await onChoose(action, action !== null && remember); } catch (reason) { setError(String(reason)); } finally { setPending(false); }
   };
   return <Modal title="关闭 GIF录制" onClose={() => void choose(null)}>
-    <div className="px-6 py-5 text-sm text-slate-700">
+    <div className="px-5 py-4 text-[13px] text-[var(--text-primary)]">
       <p>要退出程序，还是最小化到托盘？</p>
-      <p className="mt-2 text-xs leading-5 text-slate-500">{recording ? "退出会停止录制并保存；最小化到托盘会保持当前录制。" : "最小化到托盘后，仍可通过托盘或快捷键操作。"}</p>
-      <label className="mt-5 flex cursor-pointer items-center gap-2 text-xs"><input type="checkbox" className="h-4 w-4 accent-blue-600" checked={remember} disabled={pending} onChange={event => setRemember(event.target.checked)} />记住我的选择</label>
-      {error && <p role="alert" className="mt-3 text-xs text-red-600">{error}</p>}
+      <p className="mt-1.5 text-xs leading-5 text-[var(--text-tertiary)]">{recording ? "退出会停止录制并保存；最小化到托盘会保持当前录制。" : "最小化到托盘后，仍可通过托盘或快捷键操作。"}</p>
+      <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]"><input type="checkbox" className="h-3.5 w-3.5 accent-[var(--accent)]" checked={remember} disabled={pending} onChange={event => setRemember(event.target.checked)} />记住我的选择</label>
+      {error && <p role="alert" className="mt-3 text-xs text-[var(--danger)]">{error}</p>}
     </div>
-    <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4 text-xs">
-      <button type="button" disabled={pending} onClick={() => void choose(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-slate-600 hover:bg-slate-50">取消</button>
-      <button type="button" disabled={pending} onClick={() => void choose("exit")} className="rounded-lg border border-slate-200 px-3 py-2 text-slate-700 hover:bg-slate-50">退出程序</button>
-      <button type="button" disabled={pending} onClick={() => void choose("tray")} className="rounded-lg bg-blue-600 px-3 py-2 text-white hover:bg-blue-700">最小化到托盘</button>
+    <div className="flex justify-end gap-2 border-t border-[var(--border-divider)] bg-[var(--surface-sidebar)] px-5 py-3 text-xs">
+      <button type="button" disabled={pending} onClick={() => void choose(null)} className="secondary-button">取消</button>
+      <button type="button" disabled={pending} onClick={() => void choose("exit")} className="secondary-button">退出程序</button>
+      <button type="button" disabled={pending} onClick={() => void choose("tray")} className="primary-button">最小化到托盘</button>
     </div>
   </Modal>;
 }

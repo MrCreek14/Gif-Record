@@ -10,19 +10,29 @@ fn window_region(hwnd:HWND)->Option<Region>{unsafe{
     if DwmGetWindowAttribute(hwnd,DWMWA_EXTENDED_FRAME_BOUNDS as u32,&mut r as *mut _ as _,std::mem::size_of::<RECT>() as u32)!=0 && GetWindowRect(hwnd,&mut r)==0{return None;}
     (r.right>r.left&&r.bottom>r.top).then_some(Region{x:r.left,y:r.top,width:(r.right-r.left) as u32,height:(r.bottom-r.top) as u32})
 }}
+fn placement_region(hwnd:HWND)->Option<Region>{unsafe{
+    let mut wp:WINDOWPLACEMENT=std::mem::zeroed();
+    wp.length=std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(hwnd,&mut wp)==0{return None;}
+    let r=wp.rcNormalPosition;
+    (r.right>r.left&&r.bottom>r.top).then_some(Region{x:r.left,y:r.top,width:(r.right-r.left) as u32,height:(r.bottom-r.top) as u32})
+}}
 fn identity_matches(actual:u32,expected:u32)->bool{actual!=0&&actual==expected}
 unsafe extern "system" fn collect_window(hwnd:HWND,data:LPARAM)->windows_sys::core::BOOL{
     let list=&mut *(data as *mut Vec<CaptureWindow>);let mut pid=0;GetWindowThreadProcessId(hwnd,&mut pid);
-    if pid==std::process::id()||IsWindowVisible(hwnd)==0||IsIconic(hwnd)!=0||(GetWindowLongPtrW(hwnd,GWL_EXSTYLE) as u32&WS_EX_TOOLWINDOW)!=0{return 1;}
+    if hwnd==GetShellWindow()||pid==std::process::id()||IsWindowVisible(hwnd)==0||(GetWindowLongPtrW(hwnd,GWL_EXSTYLE) as u32&WS_EX_TOOLWINDOW)!=0{return 1;}
+    let minimized=IsIconic(hwnd)!=0;
     let mut cloaked=0u32;DwmGetWindowAttribute(hwnd,DWMWA_CLOAKED as u32,&mut cloaked as *mut _ as _,4);
     let mut affinity=0u32;GetWindowDisplayAffinity(hwnd,&mut affinity);
-    if cloaked!=0||affinity!=0{return 1;}
+    if (!minimized&&cloaked!=0)||affinity!=0{return 1;}
     let count=GetWindowTextLengthW(hwnd);if count<=0{return 1;}
     let mut title=vec![0u16;(count+1) as usize];let len=GetWindowTextW(hwnd,title.as_mut_ptr(),title.len() as i32);
-    if let Some(region)=window_region(hwnd).filter(|r|r.valid()) {list.push(CaptureWindow{handle:hwnd as usize as u64,process_id:pid,title:String::from_utf16_lossy(&title[..len.max(0) as usize]),region});}1
+    let region=if minimized{placement_region(hwnd)}else{window_region(hwnd)};
+    if let Some(region)=region.filter(|r|r.valid()) {list.push(CaptureWindow{handle:hwnd as usize as u64,process_id:pid,title:String::from_utf16_lossy(&title[..len.max(0) as usize]),region,minimized});}1
 }
 pub fn list_sources(app:&tauri::AppHandle)->Result<CaptureSources,String>{
-    let mut windows=Vec::new();unsafe{EnumWindows(Some(collect_window),&mut windows as *mut _ as LPARAM);}
+    let mut windows:Vec<CaptureWindow>=Vec::new();unsafe{EnumWindows(Some(collect_window),&mut windows as *mut _ as LPARAM);}
+    windows.sort_by_key(|w|w.minimized);
     let current=app.get_webview_window("main").and_then(|w|w.current_monitor().ok().flatten());
     let displays=app.available_monitors().map_err(|e|e.to_string())?.into_iter().enumerate().map(|(i,m)|{
         let p=m.position();let s=m.size();CaptureDisplay{id:display_id(p.x,p.y,s.width,s.height),name:format!("显示器 {}",i+1),region:Region{x:p.x,y:p.y,width:s.width,height:s.height},current:current.as_ref().is_some_and(|c|c.position()==p)}
@@ -41,6 +51,32 @@ pub fn resolve_target(target:&CaptureTarget,region:Option<Region>)->Result<Targe
             let mut affinity=0;GetWindowDisplayAffinity(hwnd,&mut affinity);if affinity!=0{return Err("此窗口不允许屏幕录制".into());}
             if IsIconic(hwnd)!=0{return Ok(TargetState::Minimized);}
             window_region(hwnd).filter(|r|r.valid()).map(TargetState::Ready).ok_or("窗口范围不可用".into())
+        }
+    }
+}
+pub fn restored_region(target:&CaptureTarget)->Option<Region>{
+    match target {
+        CaptureTarget::Window{handle,..}=>placement_region(*handle as usize as HWND).filter(|r|r.valid()),
+        _=>None,
+    }
+}
+pub fn restore_and_resolve(target:&CaptureTarget)->Result<Region,String>{
+    match resolve_target(target,None)?{
+        TargetState::Ready(region)=>return Ok(region),
+        TargetState::Closed=>return Err("目标窗口已关闭，请重新选择".into()),
+        TargetState::Minimized=>{
+            let CaptureTarget::Window{handle,..}=target else {return Err("请先恢复目标窗口".into());};
+            let hwnd=*handle as usize as HWND;
+            unsafe{ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);}
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                match resolve_target(target,None)?{
+                    TargetState::Ready(region)=>return Ok(region),
+                    TargetState::Closed=>return Err("目标窗口已关闭，请重新选择".into()),
+                    TargetState::Minimized=>{}
+                }
+            }
+            Err("请先恢复目标窗口".into())
         }
     }
 }

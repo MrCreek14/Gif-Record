@@ -80,29 +80,29 @@ export function RecordingPreview({ entry, bridge, onClose, onTrim }: { entry: Hi
       aria-modal="true"
       aria-labelledby="preview-title"
       tabIndex={-1}
-      className={`preview-dialog flex flex-col rounded-2xl border border-slate-200 bg-white outline-none ${maximized ? "h-full w-full max-w-none" : "h-[min(640px,90vh)] w-full max-w-[780px]"}`}>
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 px-5 py-4">
+      className={`preview-dialog flex flex-col overflow-hidden rounded-[10px] bg-white outline-none ${maximized ? "h-full w-full max-w-none" : "h-[min(640px,90vh)] w-full max-w-[780px]"}`}>
+      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-divider)] bg-[var(--surface-chrome)] px-5 py-3">
         <h2
           id="preview-title"
           title={shownEntry.name}
-          className="min-w-0 truncate text-sm font-semibold">{shownEntry.name}</h2>
+          className="min-w-0 truncate text-[13px] font-semibold text-[var(--text-primary)]">{shownEntry.name}</h2>
         <div className="flex shrink-0 items-center gap-1">
           <button
             aria-label={maximized ? "还原预览" : "最大化预览"}
             title={maximized ? "还原" : "最大化"}
             onClick={() => setMaximized(value => !value)}
-            className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100">
-            {maximized ? <ArrowsInSimple size={18} /> : <ArrowsOutSimple size={18} />}
+            className="icon-btn h-7 w-7">
+            {maximized ? <ArrowsInSimple size={15} /> : <ArrowsOutSimple size={15} />}
           </button>
           <button
             aria-label="关闭预览"
             onClick={onClose}
-            className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100">
-            <X size={18} />
+            className="icon-btn h-7 w-7">
+            <X size={15} />
           </button>
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-hidden p-5">{error ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}<button onClick={() => setAttempt(value => value + 1)} className="ml-3 underline">重试</button>
+      <div className="min-h-0 flex-1 overflow-hidden p-4">{error ? <div role="alert" className="rounded-[8px] border border-[#F1C5C6] bg-[#FCEDED] p-4 text-xs text-[var(--danger)]">{error}<button onClick={() => setAttempt(value => value + 1)} className="ml-3 underline">重试</button>
       </div> : preview ? <div className="flex h-full min-h-0 flex-col gap-2">
         <div
           ref={stage}
@@ -111,10 +111,10 @@ export function RecordingPreview({ entry, bridge, onClose, onTrim }: { entry: Hi
           onPointerUp={endPan}
           onPointerCancel={endPan}
           onLostPointerCapture={() => { pan.current = null; }}
-          className={`min-h-0 flex-1 touch-none overflow-hidden rounded-lg border border-slate-200 bg-slate-100 p-3 ${canPan ? "stage-pan" : ""}`}>
+          className={`min-h-0 flex-1 touch-none overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-sidebar)] p-3 ${canPan ? "stage-pan" : ""}`}>
           <div className="flex min-h-full w-max min-w-full items-center justify-center">
             <img
-              src={bridge.isPreview ? preview.path : convertFileSrc(preview.path)}
+              src={bridge.isPreview ? preview.path : `${convertFileSrc(preview.path)}?v=${encodeURIComponent(`${preview.bytes}-${preview.durationMs}-${shownEntry.createdAt}`)}`}
               alt={shownEntry.name}
               draggable={false}
               onError={() => setError("无法显示此 GIF，请重试或在外部打开")}
@@ -122,21 +122,21 @@ export function RecordingPreview({ entry, bridge, onClose, onTrim }: { entry: Hi
               className="preview-image shrink-0 select-none" />
           </div>
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-1 text-xs text-slate-500">
-          <button aria-label="缩小" title="缩小" onClick={() => setZoom(value => Math.max(0.25, value / 1.2))} className="grid h-7 w-7 place-items-center rounded-md text-slate-500 hover:bg-slate-100"><Minus size={15} /></button>
-          <span className="w-12 text-center tabular-nums text-slate-600">{Math.round(zoom * 100)}%</span>
-          <button aria-label="放大" title="放大" onClick={() => setZoom(value => Math.min(4, value * 1.2))} className="grid h-7 w-7 place-items-center rounded-md text-slate-500 hover:bg-slate-100"><Plus size={15} /></button>
-          <span className="ml-1 text-slate-400">滚轮缩放 · 拖动平移</span>
+        <div className="flex shrink-0 items-center justify-end gap-1 text-[11px] text-[var(--text-tertiary)]">
+          <button aria-label="缩小" title="缩小" onClick={() => setZoom(value => Math.max(0.25, value / 1.2))} className="icon-btn h-6 w-6"><Minus size={13} /></button>
+          <span className="w-11 text-center tabular-nums text-[var(--text-secondary)]">{Math.round(zoom * 100)}%</span>
+          <button aria-label="放大" title="放大" onClick={() => setZoom(value => Math.min(4, value * 1.2))} className="icon-btn h-6 w-6"><Plus size={13} /></button>
+          <span className="ml-1 text-[var(--text-disabled)]">滚轮缩放 · 拖动平移</span>
         </div>
-      </div> : <p className="py-16 text-center text-sm text-slate-500">正在读取 GIF…</p>}</div>
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-200 px-5 py-4">
-        <span className="mr-auto text-xs text-slate-500">{preview && `${preview.width} × ${preview.height} · ${formatDuration(preview.durationMs)} · ${formatBytes(preview.bytes)}`}</span>
+      </div> : <p className="py-16 text-center text-[13px] text-[var(--text-tertiary)]">正在读取 GIF…</p>}</div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-divider)] bg-[var(--surface-sidebar)] px-5 py-3">
+        <span className="mr-auto text-xs text-[var(--text-tertiary)] tabular-nums">{preview && `${preview.width} × ${preview.height} · ${formatDuration(preview.durationMs)} · ${formatBytes(preview.bytes)}`}</span>
         <button className="primary-button" onClick={() => onTrim(shownEntry)}>
-          <Scissors size={16} />剪辑</button>
+          <Scissors size={14} />剪辑</button>
         <button className="secondary-button" onClick={() => void action(() => bridge.revealRecording(shownEntry.id))}>
-          <FolderOpen size={16} />定位文件</button>
+          <FolderOpen size={14} />定位文件</button>
         <button className="secondary-button" onClick={() => void action(() => bridge.openRecording(shownEntry.id))}>
-          <ArrowSquareOut size={16} />外部打开</button>
+          <ArrowSquareOut size={14} />外部打开</button>
       </div>
     </div>
   </div>;

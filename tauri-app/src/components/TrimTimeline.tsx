@@ -9,7 +9,7 @@ interface TimelineItem { index: number; end: number; label: string; caption?: st
 function TrimGrid({ session, items, tiles, active, current, selected, excluded, label, onPick, onExtend }: {
   session: TrimSession; items: TimelineItem[]; tiles: ReadonlyMap<number, TrimTile>;
   active: number; current: number; selected: ReadonlySet<number>; excluded: ReadonlySet<number>;
-  label: string; onPick: (index: number, mode: PickMode) => void; onExtend?: (index: number) => void;
+  label: string; onPick: (index: number, mode: PickMode) => void; onExtend?: (index: number, pressed: boolean) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ top: 0, width: 0, height: 0 });
@@ -55,21 +55,27 @@ function TrimGrid({ session, items, tiles, active, current, selected, excluded, 
           onPointerDown={(event) => {
             event.preventDefault(); viewport.current?.focus();
             onPick(item.index, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "set");
-          }} onPointerEnter={() => onExtend?.(item.index)}
-          className={cx("absolute flex flex-col items-center overflow-hidden rounded border bg-white text-slate-600 transition-shadow duration-100",
-            selectedCount > 0 ? "border-blue-600 bg-blue-50" : isCurrent ? "border-blue-500 bg-blue-50" : "border-slate-200 hover:border-slate-300",
-            fullyExcluded && "opacity-35 grayscale")}
+          }} onPointerEnter={(event) => onExtend?.(item.index, (event.buttons & 1) !== 0)}
+          className={cx(
+            "absolute flex flex-col items-center overflow-hidden rounded-[6px] border text-[var(--text-secondary)] transition-shadow duration-100",
+            selectedCount > 0
+              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+              : isCurrent
+                ? "border-2 border-[var(--accent)] bg-white"
+                : "border-[var(--border-subtle)] bg-white hover:border-[var(--border-strong)]",
+            fullyExcluded && "opacity-35 grayscale",
+          )}
           style={{ left: 0, top: (start + offset) * stride, width: cardWidth, height: cardHeight }}>
-          <span className="relative flex w-full shrink-0 justify-center overflow-hidden bg-slate-100" style={{ height: imageHeight }}>
+          <span className="relative flex w-full shrink-0 justify-center overflow-hidden bg-[var(--surface-chrome)]" style={{ height: imageHeight }}>
           <span className="absolute top-0" style={{ width: session.tileWidth, height: session.tileHeight, transform: `scale(${scale})`, transformOrigin: "top center",
             backgroundImage: tile ? `url(${tile.url})` : undefined, backgroundPosition: tile ? `-${tile.x}px -${tile.y}px` : undefined }}>
           </span>
-            {!tile && <span className="text-[10px] text-slate-400">{item.index + 1}</span>}
-            {selectedCount > 0 && <span aria-hidden className="pointer-events-none absolute inset-0 bg-blue-500/25" />}
-            {excludedCount > 0 && <span aria-hidden className="absolute right-0 top-0 bg-white/90 px-1 text-[10px] text-red-600">{fullyExcluded ? "已删" : `删 ${excludedCount}`}</span>}
+            {!tile && <span className="text-[10px] text-[var(--text-disabled)]">{item.index + 1}</span>}
+            {selectedCount > 0 && <span aria-hidden className="pointer-events-none absolute inset-0 bg-[rgba(46,91,216,.20)]" />}
+            {excludedCount > 0 && <span aria-hidden className="absolute right-0 top-0 bg-white/90 px-1 text-[10px] text-[var(--danger)]">{fullyExcluded ? "已删" : `删 ${excludedCount}`}</span>}
           </span>
           <span className="mt-1 text-[10px] leading-3">{item.label}</span>
-          {item.caption && <span className="mt-1 text-[10px] leading-3 text-slate-400">{item.caption}{selectedCount > 0 ? ` · 选 ${selectedCount}` : ""}</span>}
+          {item.caption && <span className="mt-1 text-[10px] leading-3 text-[var(--text-tertiary)]">{item.caption}{selectedCount > 0 ? ` · 选 ${selectedCount}` : ""}</span>}
         </button>;
       })}
     </div>
@@ -80,7 +86,7 @@ export function TrimTimeline({ session, groups, groupIndex, overview, detail, lo
   session: TrimSession; groups: TrimGroup[]; groupIndex: number;
   overview: ReadonlyMap<number, TrimTile>; detail: ReadonlyMap<number, TrimTile>; loading: boolean;
   current: number; selected: ReadonlySet<number>; excluded: ReadonlySet<number>;
-  onPick: (index: number, mode: PickMode) => void; onExtend: (index: number) => void;
+  onPick: (index: number, mode: PickMode) => void; onExtend: (index: number, pressed: boolean) => void;
   onGroupPick: (index: number, mode: PickMode) => void;
   onSelectGroup: (invert: boolean) => void;
 }) {
@@ -92,24 +98,24 @@ export function TrimTimeline({ session, groups, groupIndex, overview, detail, lo
   })) : [], [group]);
   return <div className="trim-timeline">
     <section className="trim-timeline-section">
-    <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
-      <span>时间组</span>
-      <span className="text-[10px]">每 0.5 秒一组 · {groups.length} 组</span>
+    <div className="flex shrink-0 flex-col gap-1 text-xs text-[var(--text-secondary)]">
+      <span className="font-medium">时间组</span>
+      <span className="text-[10px] text-[var(--text-tertiary)]">每 0.5 秒一组 · {groups.length} 组</span>
     </div>
     <TrimGrid session={session} items={groupItems} tiles={overview} active={groupIndex} current={current} selected={selected} excluded={excluded}
       label="时间组" onPick={onGroupPick} />
     </section>
     {group && <section className="trim-timeline-section">
-      <div className="flex shrink-0 flex-col gap-1 text-xs text-slate-500">
+      <div className="flex shrink-0 flex-col gap-1 text-xs text-[var(--text-secondary)]">
         <div className="flex items-center justify-between gap-1">
-          <span>组内帧</span>
+          <span className="font-medium">组内帧</span>
           <div className="flex gap-1">
-            <button className="secondary-button !px-2 !py-1 !text-[10px]" aria-label="组内帧全选" title="选择当前组保留帧" onClick={() => onSelectGroup(false)}>全选</button>
-            <button className="secondary-button !px-2 !py-1 !text-[10px]" aria-label="组内帧反选" title="反选当前组保留帧" onClick={() => onSelectGroup(true)}>反选</button>
+            <button className="secondary-button !h-6 !px-2 !py-0 !text-[10px]" aria-label="组内帧全选" title="选择当前组保留帧" onClick={() => onSelectGroup(false)}>全选</button>
+            <button className="secondary-button !h-6 !px-2 !py-0 !text-[10px]" aria-label="组内帧反选" title="反选当前组保留帧" onClick={() => onSelectGroup(true)}>反选</button>
           </div>
         </div>
-        <span className="text-[10px]">{trimTimeLabel(group.startMs)}–{trimTimeLabel(group.endMs)} · 第 {group.start + 1}–{group.end} 帧</span>
-        {loading && <span className="text-[10px]" role="status">正在加载详细帧…</span>}
+        <span className="text-[10px] text-[var(--text-tertiary)]">{trimTimeLabel(group.startMs)}–{trimTimeLabel(group.endMs)} · 第 {group.start + 1}–{group.end} 帧</span>
+        {loading && <span className="text-[10px] text-[var(--text-tertiary)]" role="status">正在加载详细帧…</span>}
       </div>
       <TrimGrid session={session} items={frameItems} tiles={detail} active={current - group.start} current={current} selected={selected} excluded={excluded}
         label="组内帧时间轴" onPick={onPick} onExtend={onExtend} />

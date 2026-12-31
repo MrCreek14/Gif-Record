@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseName, formatBytes, formatDateTime, formatDuration } from "./format";
+import { baseName, formatBytes, formatDateTime, formatDuration, formatFriendlyDateTime, shortenPath } from "./format";
 
 describe("formatDuration", () => {
   it("一小时以内显示 分:秒", () => {
@@ -46,5 +46,30 @@ describe("baseName", () => {
     expect(baseName("demo.GIF")).toBe("demo");
     expect(baseName("no-extension")).toBe("no-extension");
     expect(baseName("两个.gif.gif")).toBe("两个.gif");
+  });
+});
+
+describe("formatFriendlyDateTime", () => {
+  const now = new Date(2026, 11, 28, 14, 0);
+
+  it("当天显示今天，昨天显示昨天，同年显示月日，跨年显示年月日", () => {
+    expect(formatFriendlyDateTime(new Date(2026, 11, 28, 9, 5).toISOString(), now)).toBe("今天 09:05");
+    expect(formatFriendlyDateTime(new Date(2026, 11, 27, 17, 32).toISOString(), now)).toBe("昨天 17:32");
+    expect(formatFriendlyDateTime(new Date(2026, 11, 25, 14, 6).toISOString(), now)).toBe("12月25日 14:06");
+    expect(formatFriendlyDateTime(new Date(2025, 0, 3, 8, 9).toISOString(), now)).toBe("2025年1月3日 08:09");
+  });
+
+  it("非法输入原样返回", () => {
+    expect(formatFriendlyDateTime("bad-date", now)).toBe("bad-date");
+  });
+});
+
+describe("shortenPath", () => {
+  it("短路径保持不变", () => {
+    expect(shortenPath("D:\\Gifs", 36)).toBe("D:\\Gifs");
+  });
+
+  it("长 Windows 路径保留盘符与末尾两段", () => {
+    expect(shortenPath("D:\\Develop_Tools\\GifRecorder\\dist\\Recordings", 36)).toBe("D:\\…\\dist\\Recordings");
   });
 });

@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { AppStatus } from "../types";
 import { tooltipPlacement } from "../tooltip";
 
@@ -25,43 +26,43 @@ export function Panel({
   return (
     <section
       className={cx(
-        "flex min-h-0 flex-col rounded-xl border border-slate-200 bg-white shadow-sm",
+        "flex min-h-0 flex-col rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-main)]",
         className,
       )}
     >
       {(title || action) && (
-        <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-divider)] px-5 py-3.5">
           <div className="min-w-0">
-            {title && <h2 className="text-sm font-semibold text-slate-900">{title}</h2>}
-            {subtitle && <p className="mt-0.5 truncate text-xs text-slate-500">{subtitle}</p>}
+            {title && <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">{title}</h2>}
+            {subtitle && <p className="mt-0.5 truncate text-xs text-[var(--text-tertiary)]">{subtitle}</p>}
           </div>
           {action}
         </div>
       )}
-      <div className={cx("min-h-0 flex-1 p-6", bodyClassName)}>{children}</div>
+      <div className={cx("min-h-0 flex-1 p-5", bodyClassName)}>{children}</div>
     </section>
   );
 }
 
 const STATUS_META: Record<AppStatus, { label: string; pill: string; dot: string }> = {
-  idle: { label: "待机", pill: "border-slate-200 bg-white text-slate-600", dot: "bg-slate-400" },
+  idle: { label: "待机", pill: "border-[var(--border-subtle)] bg-white/80 text-[var(--text-secondary)]", dot: "bg-[var(--text-disabled)]" },
   recording: {
     label: "录制中",
-    pill: "border-red-200 bg-red-50 text-red-700",
-    dot: "bg-red-500",
+    pill: "border-[#F1C5C6] bg-[#FCEDED] text-[#C8373C]",
+    dot: "bg-[#E5484D]",
   },
   paused: {
     label: "已暂停",
-    pill: "border-amber-200 bg-amber-50 text-amber-700",
-    dot: "bg-amber-500",
+    pill: "border-[#E9D7B2] bg-[#FCF7EC] text-[#B7791F]",
+    dot: "bg-[#D69E2E]",
   },
-  saving: { label: "保存中", pill: "border-blue-200 bg-blue-50 text-blue-700", dot: "bg-blue-500" },
+  saving: { label: "保存中", pill: "border-[#C7D5F6] bg-[#ECF1FD] text-[#2E5BD8]", dot: "bg-[#2E5BD8]" },
   done: {
     label: "已完成",
-    pill: "border-slate-200 bg-slate-100 text-slate-700",
-    dot: "bg-slate-500",
+    pill: "border-[var(--border-subtle)] bg-white/80 text-[var(--text-secondary)]",
+    dot: "bg-[#2F9468]",
   },
-  error: { label: "出错", pill: "border-red-200 bg-red-50 text-red-700", dot: "bg-red-500" },
+  error: { label: "出错", pill: "border-[#F1C5C6] bg-[#FCEDED] text-[#C8373C]", dot: "bg-[#C8373C]" },
 };
 
 export function StatusPill({ status }: { status: AppStatus }) {
@@ -69,11 +70,11 @@ export function StatusPill({ status }: { status: AppStatus }) {
   return (
     <span
       className={cx(
-        "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors duration-150",
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-150",
         meta.pill,
       )}
     >
-      <span className={cx("h-2 w-2 rounded-full", meta.dot)} />
+      <span className={cx("h-1.5 w-1.5 rounded-full", meta.dot)} />
       {meta.label}
     </span>
   );
@@ -100,11 +101,11 @@ export function IconButton({
       disabled={disabled}
       onClick={onClick}
       className={cx(
-        "grid h-8 w-8 place-items-center rounded-lg border border-transparent text-slate-500 transition-colors duration-150",
+        "grid h-7 w-7 place-items-center rounded-[6px] border border-transparent text-[var(--text-secondary)] transition-colors duration-150",
         danger
-          ? "hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-          : "hover:border-slate-200 hover:bg-slate-50 hover:text-slate-800",
-        disabled && "cursor-not-allowed opacity-40 hover:border-transparent hover:bg-transparent",
+          ? "text-[var(--text-disabled)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+          : "hover:bg-[var(--surface-control)] hover:text-[var(--text-primary)] hover:shadow-[var(--shadow-control)]",
+        disabled && "cursor-not-allowed opacity-40 hover:bg-transparent hover:shadow-none",
       )}
     >
       {children}
@@ -125,49 +126,69 @@ export function Hint({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
-  const [placement, setPlacement] = useState<"top" | "bottom">("bottom");
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ top: 0, left: 0, ready: false });
 
-  const chooseSide = () => {
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    const rect = anchor.getBoundingClientRect();
-    let bounds = { top: 0, bottom: window.innerHeight };
-    for (let node = anchor.parentElement; node; node = node.parentElement) {
-      if (getComputedStyle(node).overflowY !== "visible") {
-        const box = node.getBoundingClientRect();
-        bounds = { top: box.top, bottom: box.bottom };
-        break;
-      }
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos((current) => (current.ready ? { top: 0, left: 0, ready: false } : current));
+      return;
     }
-    setPlacement(tooltipPlacement(rect, bounds, tipRef.current?.offsetHeight ?? 0));
-  };
+    const anchor = anchorRef.current;
+    const tipEl = tipRef.current;
+    if (!anchor || !tipEl) return;
+    const rect = anchor.getBoundingClientRect();
+    const tip = tipEl.getBoundingClientRect();
+    const side = tooltipPlacement(rect, { top: 0, bottom: window.innerHeight }, tip.height, 8);
+    const top =
+      side === "top"
+        ? Math.max(8, rect.top - tip.height - 8)
+        : Math.min(window.innerHeight - tip.height - 8, rect.bottom + 8);
+    const rawLeft = align === "right" ? rect.right - tip.width : rect.left;
+    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - tip.width - 8));
+    setPos({ top, left, ready: true });
+  }, [open, align]);
+
+  useEffect(() => {
+    if (!open) return;
+    const hide = () => setOpen(false);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [open]);
 
   return (
     <span
       ref={anchorRef}
-      onPointerEnter={chooseSide}
-      onFocus={chooseSide}
-      className={cx("group relative inline-flex", className)}
+      onPointerEnter={() => setOpen(true)}
+      onPointerLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      className={cx("relative inline-flex", className)}
     >
       <button
         type="button"
         aria-label={label}
         onClick={(event) => event.preventDefault()}
-        className="grid h-4 w-4 place-items-center rounded-full border border-slate-300 text-[10px] font-bold leading-none text-slate-400 transition-colors duration-150 hover:border-slate-400 hover:text-slate-600 focus-visible:border-blue-500 focus-visible:text-blue-600"
+        className="grid h-[15px] w-[15px] cursor-help place-items-center rounded-full border-0 text-[10px] font-semibold leading-none text-[var(--text-tertiary)] shadow-[0_0_0_1px_var(--border-control)] transition-colors duration-150 hover:text-[var(--accent)] hover:shadow-[0_0_0_1px_var(--accent-border)] focus-visible:text-[var(--accent)]"
       >
         ?
       </button>
-      <span
-        ref={tipRef}
-        role="tooltip"
-        className={cx(
-          "pointer-events-none invisible absolute z-30 w-max max-w-[240px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs font-normal leading-5 text-slate-500 shadow-lg group-hover:visible group-focus-within:visible",
-          placement === "top" ? "bottom-full mb-2" : "top-full mt-2",
-          align === "right" ? "right-0" : "left-0",
+      {open &&
+        createPortal(
+          <span
+            ref={tipRef}
+            role="tooltip"
+            className="pointer-events-none fixed z-[90] w-max max-w-[230px] rounded-[8px] border border-[var(--border-subtle)] bg-white px-3 py-2 text-left text-[11px] font-normal leading-[1.5] text-[var(--text-secondary)] shadow-[var(--shadow-popover)]"
+            style={{ top: pos.top, left: pos.left, visibility: pos.ready ? "visible" : "hidden" }}
+          >
+            {children}
+          </span>,
+          document.body,
         )}
-      >
-        {children}
-      </span>
     </span>
   );
 }
@@ -190,7 +211,7 @@ export function Segmented<T extends string | number>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cx(
-        "inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5",
+        "inline-flex rounded-[8px] bg-[var(--surface-subtle)] p-[3px]",
         disabled && "opacity-50",
       )}
     >
@@ -205,8 +226,8 @@ export function Segmented<T extends string | number>({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cx(
-              "min-w-[52px] rounded-md px-3 py-1.5 text-sm transition-colors duration-150",
-              active ? "bg-white font-medium text-blue-700 shadow-sm" : "text-slate-600 hover:text-slate-900",
+              "min-w-[52px] rounded-[6px] px-3 py-1 text-xs transition-colors duration-150",
+              active ? "bg-white font-semibold text-[var(--text-primary)] shadow-[var(--shadow-raised)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
               disabled && "cursor-not-allowed",
             )}
           >

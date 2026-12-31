@@ -11,7 +11,7 @@ export interface Region {
 export interface RecordingOptions { fps: number; recordCursor: boolean; optimizeColors: boolean; maxDimension: number }
 export type CaptureTarget = { kind: "region" } | { kind: "window"; handle: number; processId: number } | { kind: "display"; id: string };
 export interface OutputSize { width: number; height: number }
-export interface CaptureWindow { handle: number; processId: number; title: string; region: Region }
+export interface CaptureWindow { handle: number; processId: number; title: string; region: Region; minimized?: boolean }
 export interface CaptureDisplay { id: string; name: string; region: Region; current: boolean }
 export interface CaptureSources { windows: CaptureWindow[]; displays: CaptureDisplay[] }
 export interface RecordingPreview { path: string; name: string; width: number; height: number; bytes: number; durationMs: number }
@@ -101,4 +101,23 @@ export interface SelectionContext {
  * 暂停移动模式
  */
   moving: boolean;
+}
+export interface VideoSource {
+  path: string;
+  name: string;
+  width: number;
+  height: number;
+  durationMs: number;
+}
+
+export interface VideoConversionOptions {
+  startMs: number;
+  endMs: number | null;
+  fps: number;
+  maxDimension: number;
+}
+
+export interface ConversionResult {
+  path: string;
+  name: string;
 }

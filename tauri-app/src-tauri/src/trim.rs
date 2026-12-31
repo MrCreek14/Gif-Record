@@ -65,13 +65,19 @@ impl Compositor {
 
 fn clear_rect(canvas: &mut [u8], cw: u16, rect: Rect) {
     let cw = cw as usize;
-    let rows = canvas.len() / 4 / cw.max(1);
+    if cw == 0 {
+        return;
+    }
+    let rows = canvas.len() / 4 / cw;
+    let x0 = (rect.left as usize).min(cw);
+    let x1 = (rect.left as usize + rect.width as usize).min(cw);
+    if x0 >= x1 {
+        return;
+    }
     for y in rect.top as usize..(rect.top as usize + rect.height as usize).min(rows) {
-        let start = (y * cw + rect.left as usize) * 4;
-        let end = (start + rect.width as usize * 4).min(canvas.len());
-        if start < end {
-            canvas[start..end].fill(0);
-        }
+        let start = (y * cw + x0) * 4;
+        let end = (y * cw + x1) * 4;
+        canvas[start..end].fill(0);
     }
 }
 
@@ -106,6 +112,9 @@ pub fn read_gif(bytes: &[u8]) -> Result<GifData, String> {
     options.skip_frame_decoding(true);
     let mut decoder = options.read_info(bytes).map_err(|_| "无法读取该 GIF".to_string())?;
     let (width, height) = (decoder.width(), decoder.height());
+    if width == 0 || height == 0 {
+        return Err("GIF 画布尺寸无效".to_string());
+    }
     let mut frames = Vec::new();
     let mut time_ms = 0;
     while let Some(f) = decoder.read_next_frame().map_err(|_| "GIF 帧数据损坏".to_string())? {
@@ -206,7 +215,7 @@ fn encode_patch(bgra: &[u8], previous: &[u8], width: u16, height: u16, optimize:
     Ok(frame)
 }
 
-fn raw_frame(frame: &gif::Frame<'_>) -> RawFrame {
+pub(crate) fn raw_frame(frame: &gif::Frame<'_>) -> RawFrame {
     RawFrame {
         rect: Rect { left: frame.left, top: frame.top, width: frame.width, height: frame.height },
         delay_cs: frame.delay,
@@ -219,7 +228,9 @@ fn raw_frame(frame: &gif::Frame<'_>) -> RawFrame {
 pub struct Filmstrip { pub png: Vec<u8>, pub tile_width: u32, pub tile_height: u32, pub cols: u32 }
 
 pub(crate) fn filmstrip_tile(width: u32, height: u32, count: u32) -> (u32, u32) {
-    let mut tile_width = 128u32.min(width).max(1);
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut tile_width = 128u32.min(width);
     let mut tile_height = ((u64::from(tile_width) * u64::from(height)) / u64::from(width)).max(1) as u32;
     while u64::from(count) * u64::from(tile_width) * u64::from(tile_height) > 8_000_000 && tile_width > 1 {
         tile_width = (tile_width * 3 / 4).max(1);
@@ -453,6 +464,31 @@ mod tests {
         c.push(&frame(0, 0, 1, 1, DisposalMethod::Keep, vec![9, 9, 9, 255]));
         assert_eq!(px(c.canvas_rgba(), 2, 0, 0), [9, 9, 9, 255]);
         assert_eq!(px(c.canvas_rgba(), 2, 1, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn background_disposal_clips_horizontally_without_wrapping_next_row() {
+        let mut c = Compositor::new(2, 2);
+        c.push(&frame(0, 0, 2, 2, DisposalMethod::Keep, vec![
+            1, 2, 3, 255, 4, 5, 6, 255,
+            7, 8, 9, 255, 10, 11, 12, 255,
+        ]));
+        c.push(&frame(1, 0, 2, 1, DisposalMethod::Background, vec![
+            20, 20, 20, 255, 30, 30, 30, 255,
+        ]));
+        c.push(&frame(0, 0, 1, 1, DisposalMethod::Keep, vec![0, 0, 0, 0]));
+        assert_eq!(px(c.canvas_rgba(), 2, 1, 0), [0, 0, 0, 0]);
+        assert_eq!(px(c.canvas_rgba(), 2, 0, 1), [7, 8, 9, 255]);
+    }
+
+    #[test]
+    fn read_gif_rejects_zero_dimension_canvas() {
+        let mut bytes = b"GIF89a\x00\x00\x01\x00\x00\x00\x00;".to_vec();
+        assert!(read_gif(&bytes).is_err());
+        bytes[6] = 1;
+        bytes[8] = 0;
+        assert!(read_gif(&bytes).is_err());
+        assert_eq!(filmstrip_tile(0, 10, 1), (1, 10));
     }
 
     #[test]

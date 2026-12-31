@@ -38,6 +38,39 @@ export function formatDateTime(iso: string): string {
 }
 
 /**
+ * 友好相对日期（今天/昨天/月日/年月日）
+ */
+export function formatFriendlyDateTime(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
+  if (diffDays === 0) return `今天 ${time}`;
+  if (diffDays === 1) return `昨天 ${time}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+}
+
+/**
+ * 缩短路径展示（保留盘符/根前缀与末尾两段）
+ */
+export function shortenPath(path: string, maxLen = 36): string {
+  if (path.length <= maxLen) return path;
+  const sep = path.includes("\\") ? "\\" : "/";
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return path;
+  const isWinDrive = /^[a-zA-Z]:/.test(parts[0]!);
+  const root = isWinDrive ? `${parts[0]}${sep}` : path.startsWith("/") ? "/" : `${parts[0]}${sep}`;
+  const tail = parts.slice(-2).join(sep);
+  const candidate = `${root}…${sep}${tail}`;
+  return candidate.length < path.length ? candidate : path;
+}
+
+/**
  * 去掉 gif 扩展名
  */
 export function baseName(name: string): string {

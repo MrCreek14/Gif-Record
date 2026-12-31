@@ -13,6 +13,7 @@ export default function Controls() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const working = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,19 +37,23 @@ export default function Controls() {
   }, [bridge]);
 
   const run = async (action: () => Promise<void>, message: string) => {
-    setBusy(true);
+    if (working.current) return;
+    working.current = true;
+    const busyTimer = window.setTimeout(() => setBusy(true), 180);
     setError(null);
     try {
       await action();
     } catch (err) {
       setError(`${message}：${String(err)}`);
     } finally {
+      window.clearTimeout(busyTimer);
+      working.current = false;
       setBusy(false);
     }
   };
 
   if (!snapshot) {
-    return <div className="p-3 text-sm text-slate-500">正在载入…</div>;
+    return <div className="p-3 text-sm text-slate-500">{error ?? "正在载入…"}</div>;
   }
 
   const saving = snapshot.status === "saving";
@@ -57,24 +62,40 @@ export default function Controls() {
 
   return (
     <div className="p-1.5">
-      <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+      {error && !snapshot.recordingWarning ? (
+        <div
+          role="alert"
+          className="flex h-[50px] items-center gap-2 rounded-[8px] border border-[#F1C5C6] bg-[#FCEDED] px-3 text-xs text-[var(--danger)] shadow-[0_1px_4px_rgba(20,28,45,.10)]"
+        >
+          <WarningCircle size={15} weight="bold" className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={error}>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="secondary-button h-7 shrink-0 px-2.5 text-xs"
+          >
+            知道了
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 rounded-[8px] border border-[var(--border-control)] bg-white px-3 py-2 shadow-[0_1px_4px_rgba(20,28,45,.10)]">
         {countdown !== null ? (
           <>
-            <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
-            <span className="text-sm font-medium text-slate-700">即将开始录制</span>
-            <span className="tabular-nums text-xl font-semibold text-blue-600" title="倒计时">
+            <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+            <span className="text-[13px] font-medium text-[var(--text-primary)]">即将开始录制</span>
+            <span className="tabular-nums text-xl font-semibold text-[var(--accent)]" title="倒计时">
               {countdown}
             </span>
-            <span className="mx-0.5 h-6 w-px bg-slate-200" />
+            <span className="mx-0.5 h-5 w-px bg-[var(--border-subtle)]" />
             <button
               type="button"
               aria-label="取消倒计时"
               title="取消倒计时"
               disabled={busy}
               onClick={() => void run(() => bridge.cancelCountdown(), "取消失败")}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors duration-150 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="secondary-button !h-8"
             >
-              <X size={16} weight="bold" />
+              <X size={14} weight="bold" />
               取消
             </button>
           </>
@@ -84,28 +105,28 @@ export default function Controls() {
               <span
                 className={cx(
                   "h-2.5 w-2.5 rounded-full",
-                  saving ? "bg-blue-500" : paused ? "bg-amber-500" : "bg-red-500",
+                  saving ? "bg-[var(--accent)]" : paused ? "bg-[#D69E2E]" : "bg-[var(--record)]",
                 )}
               />
             </span>
 
-            <span className="text-sm font-medium text-slate-700">
+            <span className="text-[13px] font-medium text-[var(--text-secondary)]">
               {saving ? "正在保存" : paused ? "已暂停" : "录制中"}
             </span>
 
-            <span className="tabular-nums text-sm font-semibold text-slate-900" title="有效录制时长">
+            <span className="mono tabular-nums text-[13px] font-semibold text-[var(--text-primary)]" title="有效录制时长">
               {formatDuration(snapshot.elapsedMs)}
             </span>
 
-            <span className="mx-0.5 h-6 w-px bg-slate-200" />
+            <span className="mx-0.5 h-5 w-px bg-[var(--border-subtle)]" />
 
             {saving ? (
-              <span className="inline-flex items-center gap-1.5 px-1 text-sm text-slate-500">
+              <span className="inline-flex items-center gap-1.5 px-1 text-[13px] text-[var(--text-tertiary)]">
                 <CircleNotch size={14} />
                 请稍候
               </span>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 {paused ? (
                   <button
                     type="button"
@@ -113,9 +134,9 @@ export default function Controls() {
                     title="继续录制"
                     disabled={busy}
                     onClick={() => void run(() => bridge.resumeRecording(), "继续失败")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors duration-150 hover:bg-blue-700"
+                    className="primary-button !h-8"
                   >
-                    <Play size={16} weight="fill" />
+                    <Play size={14} weight="fill" />
                     继续
                   </button>
                 ) : (
@@ -125,9 +146,9 @@ export default function Controls() {
                     title="暂停录制"
                     disabled={busy || snapshot.status !== "recording"}
                     onClick={() => void run(() => bridge.pauseRecording(), "暂停失败")}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors duration-150 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="secondary-button !h-8"
                   >
-                    <Pause size={16} weight="fill" />
+                    <Pause size={14} weight="fill" />
                     暂停
                   </button>
                 )}
@@ -138,9 +159,9 @@ export default function Controls() {
                     title="移动录制区域（大小不变）"
                     disabled={busy}
                     onClick={() => void run(() => bridge.openMoveRegion(), "打开移动选区失败")}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors duration-150 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="secondary-button !h-8"
                   >
-                    <ArrowsOutCardinal size={16} weight="bold" />
+                    <ArrowsOutCardinal size={14} weight="bold" />
                     移动
                   </button>
                 )}
@@ -150,21 +171,22 @@ export default function Controls() {
                   title="停止并保存"
                   disabled={busy}
                   onClick={() => void run(() => bridge.stopRecording(), "停止失败")}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors duration-150 hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[var(--record)] px-3 text-xs font-medium text-white shadow-sm transition-colors duration-150 hover:bg-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <Stop size={16} weight="fill" />
+                  <Stop size={14} weight="fill" />
                   停止
                 </button>
               </div>
             )}
           </>
         )}
-      </div>
+        </div>
+      )}
 
-      {(error || snapshot.recordingWarning) && (
+      {snapshot.recordingWarning && (
         <div
           role="alert"
-          className="mt-2 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 shadow-sm"
+          className="mt-2 flex items-center gap-2 rounded-[6px] border border-[#F1C5C6] bg-[#FCEDED] px-3 py-1.5 text-xs text-[var(--danger)] shadow-sm"
         >
           <WarningCircle size={14} weight="bold" />
           {error ?? snapshot.recordingWarning}

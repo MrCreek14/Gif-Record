@@ -30,7 +30,7 @@ pub enum CaptureTarget {
 pub struct OutputSize { pub width:u32, pub height:u32 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all="camelCase")]
-pub struct CaptureWindow { pub handle:u64, pub process_id:u32, pub title:String, pub region:Region }
+pub struct CaptureWindow { pub handle:u64, pub process_id:u32, pub title:String, pub region:Region, pub minimized:bool }
 #[derive(Clone, Debug, Serialize)]
 pub struct CaptureDisplay { pub id:String, pub name:String, pub region:Region, pub current:bool }
 #[derive(Clone, Debug, Serialize)]
